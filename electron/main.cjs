@@ -1,11 +1,23 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, clipboard, screen, shell, protocol, net, desktopCapturer, systemPreferences } = require("electron");
+const { app, BrowserWindow, ipcMain, globalShortcut, clipboard, screen, shell, protocol, net, desktopCapturer, systemPreferences, nativeImage } = require("electron");
 const { execFile } = require("child_process");
 const { pathToFileURL } = require("url");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const store = require("./store.cjs");
-const { enrich, dogComment, aiAvailable } = require("./enrich.cjs");
+const { enrich, sortAll, resetAi, dogComment, aiAvailable } = require("./enrich.cjs");
+const pins = require("./pins.cjs");
+
+// Keep the quote board fresh: on start, twice a day, and when you change the link.
+async function syncPins(force = false) {
+  try {
+    const before = pins.readPins().fetchedAt;
+    const data = await pins.sync(force);
+    if (data.fetchedAt !== before) broadcast("pins:changed");
+  } catch (e) {
+    console.warn("[stash] quote board:", e.message);
+  }
+}
 
 const DEV = !!process.env.STASH_DEV;
 const PORT = 47123; // the Dia extension posts captures here
@@ -64,13 +76,94 @@ function createPet() {
     alwaysOnTop: true,
     skipTaskbar: true,
     fullscreenable: false,
+    show: false, // shown once ready, then pinned to every desktop
     webPreferences: { preload: path.join(__dirname, "preload.cjs") },
   });
-  petWin.setAlwaysOnTop(true, "floating");
-  petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  petWin.once("ready-to-show", () => {
+    pinToAllDesktops();
+    petWin.showInactive(); // appear without stealing focus from what you're doing
+    pinToAllDesktops();
+  });
   pipeErrors(petWin, "pet");
   load(petWin, "pet.html");
 }
+
+// The dog lives on every normal desktop (Space), but stays out of full-screen ones, so
+// it disappears while you watch something full screen and comes back when you leave.
+// macOS only honours this once the window is on screen, so it's applied after showing
+// and then checked every few seconds in case anything resets it.
+function pinToAllDesktops() {
+  if (!petWin || petWin.isDestroyed()) return;
+  petWin.setAlwaysOnTop(true, "floating");
+  // skipTransformProcessType: don't briefly hide and restore the Dock icon, which can undo the pin
+  petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false, skipTransformProcessType: true });
+}
+// ---- hide while a video plays --------------------------------------------------
+// Apps playing video ask macOS to keep the display awake (Dia/Chrome: "Video Wake Lock",
+// Safari: "WebKit Media Playback", QuickTime, IINA, VLC, TV…). Music and podcasts don't.
+// While any app holds that, the dog steps out of view; it's back when the video stops.
+let hiddenForVideo = false;
+const KEEP_AWAKE_TOOLS = /^(caffeinate|Amphetamine|KeepingYouAwake|Lungo|Theine|Caffeine|powerd|WindowServer|Stash)$/i;
+// Lock names that mean "something is actually playing", as opposed to an app's idle timer.
+const MEDIA_LOCK = /video|media|playback|playing|movie|coremedia|webkit|avfoundation/i;
+const IDLE_TIMER = /idle ?timer|idletimer|keep ?awake|user activity/i;
+// Players whose lock alone is enough, even if they aren't the app in front.
+const VIDEO_APPS = /^(TV|IINA|VLC|QuickTime Player|Infuse|Netflix|Prime Video|Disney\+|Plex|mpv|Movist)/i;
+
+// Is a video playing in the app you're looking at (or in a dedicated player)? Background
+// apps holding the lock, like WhatsApp's idle timer, don't count.
+function videoPlaying() {
+  return new Promise((resolve) => {
+    execFile("pmset", ["-g", "assertions"], { timeout: 4000 }, async (err, out) => {
+      if (err || !out) return resolve(false);
+      const holders = [];
+      for (const line of out.split("\n")) {
+        const m = /pid \d+\(([^)]+)\):.*\bPreventUserIdleDisplaySleep\b.*?named: "([^"]*)"/.exec(line);
+        if (!m) continue;
+        const proc = m[1].trim();
+        const name = m[2];
+        if (KEEP_AWAKE_TOOLS.test(proc) && !(process.env.STASH_DEBUG_VIDEO && proc === "caffeinate")) continue;
+        if (IDLE_TIMER.test(name)) continue;
+        if (!MEDIA_LOCK.test(name) && !VIDEO_APPS.test(proc) && !(process.env.STASH_DEBUG_VIDEO && proc === "caffeinate")) continue;
+        holders.push(proc);
+      }
+      if (!holders.length) return resolve(false);
+      const front = (await frontApp()) || "";
+      const base = (s) => s.toLowerCase().replace(/ helper.*$| \(.*\)$/, "").trim();
+      for (const proc of holders) {
+        if (VIDEO_APPS.test(proc)) return resolve(proc);
+        // Safari plays through WebKit's own processes; browsers through helpers named after them
+        if (front && (base(proc) === base(front) || base(proc).startsWith(base(front)) || base(front).startsWith(base(proc)))) return resolve(proc);
+        if (/safari/i.test(front) && /webkit/i.test(proc)) return resolve(proc);
+        if (process.env.STASH_DEBUG_VIDEO && proc === "caffeinate") return resolve(proc);
+      }
+      resolve(false);
+    });
+  });
+}
+function watchForVideo() {
+  const check = async () => {
+    if (!petWin || petWin.isDestroyed()) return;
+    const on = store.getSettings().hideForVideo !== false && !petIsOpen ? await videoPlaying() : false;
+    if (on && !hiddenForVideo) {
+      hiddenForVideo = true;
+      stopWalk();
+      petWin.hide();
+      if (process.env.STASH_DEBUG) console.log(`[stash] video playing in ${on}: dog hidden`);
+    } else if (!on && hiddenForVideo) {
+      hiddenForVideo = false;
+      petWin.showInactive();
+      pinToAllDesktops();
+      if (process.env.STASH_DEBUG) console.log("[stash] video stopped: dog back");
+    }
+  };
+  check();
+  setInterval(check, 2500);
+}
+
+setInterval(() => {
+  if (petWin && !petWin.isDestroyed() && petWin.isVisible() && !petWin.isVisibleOnAllWorkspaces()) pinToAllDesktops();
+}, 3000);
 
 // ---- capture ---------------------------------------------------------------
 
@@ -267,14 +360,61 @@ ipcMain.handle("items:archive", (_e, id) => {
   store.archive(id);
   broadcast("items:changed");
 });
+// Settings ▸ Claude ▸ Sort everything: themes and tags for every save, with progress.
+ipcMain.handle("items:sortAll", async () => {
+  const res = await sortAll((p) => broadcast("sort:progress", p));
+  broadcast("items:changed");
+  return res;
+});
 ipcMain.handle("items:reenrich", async (_e, id) => {
   const it = store.get(id);
   if (it) await enrich(it);
   broadcast("items:changed");
 });
+ipcMain.handle("pins:list", () => pins.readPins().pins);
+
+// Click a pin in the dog's bubble: see it big. One viewer at a time; Esc, a click,
+// or clicking elsewhere closes it.
+let viewerWin = null;
+ipcMain.handle("pin:view", (_e, file, link) => {
+  const name = path.basename(String(file || ""));
+  const full = path.join(store.MEDIA, name);
+  if (!name.startsWith("pin-") || !fs.existsSync(full)) return;
+  const size = nativeImage.createFromPath(full).getSize();
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const maxW = area.width * 0.7;
+  const maxH = area.height * 0.85;
+  const scale = Math.min(maxW / (size.width || 1), maxH / (size.height || 1), 2.2); // big, but not blown up past 2.2x
+  const w = Math.round((size.width || 474) * scale) + 24;
+  const h = Math.round((size.height || 474) * scale) + 24 + 30;
+  if (viewerWin && !viewerWin.isDestroyed()) viewerWin.close();
+  viewerWin = new BrowserWindow({
+    width: w,
+    height: h,
+    x: Math.round(area.x + (area.width - w) / 2),
+    y: Math.round(area.y + (area.height - h) / 2),
+    frame: false,
+    resizable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: "#fffaf1",
+    roundedCorners: true,
+    webPreferences: { preload: path.join(__dirname, "preload.cjs") },
+  });
+  viewerWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  const q = `?src=${encodeURIComponent(name)}${link ? `&link=${encodeURIComponent(link)}` : ""}`;
+  if (DEV) viewerWin.loadURL(`http://localhost:5173/viewer.html${q}`);
+  else viewerWin.loadFile(path.join(__dirname, "..", "dist", "viewer.html"), { search: q.slice(1) });
+  viewerWin.on("blur", () => viewerWin && !viewerWin.isDestroyed() && viewerWin.close());
+  viewerWin.on("closed", () => (viewerWin = null));
+});
+ipcMain.on("pin:closeViewer", () => viewerWin && !viewerWin.isDestroyed() && viewerWin.close());
 ipcMain.handle("settings:get", () => ({ ...store.getSettings(), apiKey: undefined, hasKey: !!store.getSettings().apiKey, ai: aiAvailable(), root: store.ROOT }));
 ipcMain.handle("settings:set", (_e, patch) => {
   store.setSettings(patch);
+  if ("openAtLogin" in patch) applyLoginItem();
+  if ("quoteBoard" in patch) syncPins(true);
+  if ("apiKey" in patch) resetAi();
   broadcast("settings:changed");
 });
 ipcMain.handle("clipboard:read", () => readClipboard());
@@ -306,64 +446,189 @@ function stopWalk() {
 }
 
 const BOTTOM_GAP = 8; // how far above the Dock / screen edge the dog walks
+const WALL_GAP = 4; // how close to the screen's sides it climbs
 const WALK_SPEED = 1.1; // px per frame (~70px a second): an easy trot
+const RUN_SPEED = 3.4; // px per frame (~200px a second): zoomies
 const bottomYFor = (b, area) => area.y + area.height - b.height - BOTTOM_GAP;
+const leftXFor = (b, area) => area.x + WALL_GAP;
+const rightXFor = (b, area) => area.x + area.width - b.width - WALL_GAP;
 let lastCarried = 0; // when you last dragged the dog somewhere
 const STAY_PUT_MS = 2 * 60 * 1000; // a spot you chose is respected for this long
 
-// Strolls happen only along the bottom of the screen. If you've dragged the dog
-// somewhere else, it stays there a while, then hops back down before walking.
+// Which surface the dog is on: the bottom edge, the left or right wall, or "free"
+// (somewhere you dropped it). The dog's page turns the drawing to match.
+let petEdge = "bottom";
+function setEdge(edge) {
+  if (edge === petEdge) return;
+  petEdge = edge;
+  if (petWin && !petWin.isDestroyed()) petWin.webContents.send("pet:edge", edge);
+}
+function edgeAt(b, area, slack = 40) {
+  if (Math.abs(b.x - leftXFor(b, area)) <= slack && b.y < bottomYFor(b, area) - slack) return "left";
+  if (Math.abs(b.x - rightXFor(b, area)) <= slack && b.y < bottomYFor(b, area) - slack) return "right";
+  if (Math.abs(b.y - bottomYFor(b, area)) <= slack) return "bottom";
+  return "free";
+}
+
+// Plan a stroll as a few straight legs: along the bottom, around a corner, up or
+// down a wall. Sometimes it climbs a side, sometimes it comes back down.
+function planRoute(b, area) {
+  const edge = edgeAt(b, area);
+  const minX = area.x + 8;
+  const maxX = rightXFor(b, area) - 4;
+  const top = area.y + 40;
+  const wallY = () => Math.round(top + Math.random() * Math.max(60, bottomYFor(b, area) - 160 - top)); // somewhere up the wall
+  const legs = [];
+  if (edge === "free") legs.push({ edge: "bottom", fall: true });
+  if (edge === "bottom" || edge === "free") {
+    const r = Math.random();
+    const zoomies = store.getSettings().zoomies ?? 0.2; // Settings ▸ The dog ▸ Zoomies
+    const climbs = store.getSettings().climbs !== false; // Settings ▸ The dog ▸ Climbs the walls
+    if (r < zoomies && climbs) {
+      // zoomies: sprint to a corner, race up the wall and down, across to the other
+      // corner, up and down that wall too, then trot back towards where it started
+      const startX = Math.max(minX, Math.min(maxX, b.x));
+      const first = startX - minX < maxX - startX ? "left" : "right";
+      const second = first === "left" ? "right" : "left";
+      const cornerX = (side) => (side === "left" ? minX : maxX);
+      const high = top + 20;
+      legs.push({ edge: "bottom", axis: "x", to: cornerX(first), run: true });
+      legs.push({ edge: first, axis: "y", to: high, run: true });
+      legs.push({ edge: first, axis: "y", to: "floor", run: true });
+      legs.push({ edge: "bottom", axis: "x", to: cornerX(second), run: true });
+      legs.push({ edge: second, axis: "y", to: high, run: true });
+      legs.push({ edge: second, axis: "y", to: "floor", run: true });
+      legs.push({ edge: "bottom", axis: "x", to: startX }); // cool-down trot home
+    } else if (climbs && r < zoomies + 0.2) {
+      // run to a corner and climb that side
+      const side = Math.random() < 0.5 ? "left" : "right";
+      legs.push({ edge: "bottom", axis: "x", to: side === "left" ? minX : maxX });
+      legs.push({ edge: side, axis: "y", to: wallY() });
+    } else if (r < zoomies + 0.45) {
+      // trot all the way to the far end
+      const toLeft = b.x - minX > maxX - b.x;
+      legs.push({ edge: "bottom", axis: "x", to: toLeft ? minX : maxX });
+    } else {
+      // a wander of 200-700px
+      const dist = 200 + Math.random() * 500;
+      let dir = Math.random() < 0.5 ? -1 : 1;
+      if (b.x + dir * dist > maxX || b.x + dir * dist < minX) dir = -dir;
+      legs.push({ edge: "bottom", axis: "x", to: Math.max(minX, Math.min(maxX, b.x + dir * dist)) });
+    }
+  } else {
+    // on a wall: wander up or down it, or come back down and head along the bottom
+    if (Math.random() < 0.45 && store.getSettings().climbs !== false) legs.push({ edge, axis: "y", to: wallY() }); // otherwise come straight down
+    else {
+      legs.push({ edge, axis: "y", to: "floor" });
+      const dist = 200 + Math.random() * 500;
+      legs.push({ edge: "bottom", axis: "x", to: edge === "left" ? Math.min(maxX, minX + dist) : Math.max(minX, maxX - dist) });
+    }
+  }
+  return legs;
+}
+
 function wander() {
-  if (!petWin || walkTimer || petIsOpen) return;
+  if (!petWin || walkTimer || petIsOpen || hiddenForVideo) return;
   const b = petWin.getBounds();
   const area = screen.getDisplayMatching(b).workArea;
-  const atBottom = Math.abs(b.y - bottomYFor(b, area)) <= 40;
-  if (!atBottom && Date.now() - lastCarried < STAY_PUT_MS) return;
-  const min = area.x + 8;
-  const max = area.x + area.width - b.width - 8;
-  if (max - min < 60) return;
-  // a short stroll: somewhere 120-480px away, inside the screen
-  const dist = 120 + Math.random() * 360;
-  let dir = Math.random() < 0.5 ? -1 : 1;
-  if (b.x + dir * dist > max || b.x + dir * dist < min) dir = -dir;
-  const target = Math.max(min, Math.min(max, b.x + dir * dist));
-  petWin.webContents.send("pet:walk", { walking: true, dir });
-  if (process.env.STASH_DEBUG) console.log(`[stash] dog strolls ${dir > 0 ? "right" : "left"} from x=${b.x} to x=${Math.round(target)}${atBottom ? "" : " (hopping down first)"}`);
-  const started = Date.now();
+  const edge = edgeAt(b, area);
+  if (edge === "free" && Date.now() - lastCarried < STAY_PUT_MS) return; // you put it there; leave it a while
+  if (area.width < 300) return;
+  const legs = planRoute(b, area);
+  if (process.env.STASH_DEBUG) console.log(`[stash] dog ${legs.some((l) => l.run) ? "RUNS" : "walks"} from ${edge} (${b.x},${b.y}): ${legs.map((l) => (l.fall ? "hop down" : `${l.edge} ${l.axis}→${Math.round(l.to) || l.to}`)).join(", ")}`);
+  let i = 0;
+  let pos = null; // exact position, kept as decimals between frames
   let fall = 2;
-  let fx = null; // exact x, kept as a decimal between frames
+  let started = Date.now();
+  let announced = -1;
   walkTimer = setInterval(() => {
     if (!petWin || petWin.isDestroyed()) return stopWalk();
+    const leg = legs[i];
+    if (!leg) return stopWalk();
     const nb = petWin.getBounds();
-    const floor = bottomYFor(nb, screen.getDisplayMatching(nb).workArea);
-    // first drop to the bottom edge, speeding up like a little hop down
-    if (nb.y < floor - 1) {
-      fall = Math.min(fall * 1.18, 28);
-      return petWin.setPosition(nb.x, Math.round(Math.min(floor, nb.y + fall)));
+    const a = screen.getDisplayMatching(nb).workArea;
+    const floor = bottomYFor(nb, a);
+    if (leg.fall) {
+      // a little hop down to the bottom edge, speeding up as it drops
+      if (nb.y < floor - 1) {
+        fall = Math.min(fall * 1.18, 28);
+        return petWin.setPosition(nb.x, Math.round(Math.min(floor, nb.y + fall)));
+      }
+      i++;
+      pos = null;
+      return;
     }
-    if (fx === null) fx = nb.x;
-    const dx = target - fx;
-    if (Math.abs(dx) < 1 || Date.now() - started > 25000) return stopWalk();
-    fx += Math.sign(dx) * Math.min(WALK_SPEED, Math.abs(dx)); // sub-pixel steps, so slow still looks smooth
-    petWin.setPosition(Math.round(fx), floor);
+    if (pos === null) pos = { x: nb.x, y: nb.y };
+    const target = leg.to === "floor" ? floor : leg.to;
+    const cur = leg.axis === "x" ? pos.x : pos.y;
+    const d = target - cur;
+    if (announced !== i) {
+      // tell the page which way the dog faces for this leg
+      announced = i;
+      started = Date.now();
+      setEdge(leg.edge);
+      petWin.webContents.send("pet:walk", { walking: true, dir: Math.sign(d) || 1, edge: leg.edge, run: !!leg.run });
+    }
+    const pace = store.getSettings().walkSpeed ?? 1; // Settings ▸ The dog ▸ Walking pace
+    const speed = (leg.run ? RUN_SPEED : WALK_SPEED) * pace;
+    const limit = (Math.abs(d) / (speed * 60)) * 1000 + 8000;
+    if (Math.abs(d) < 1 || Date.now() - started > limit) {
+      i++;
+      pos = null;
+      if (i >= legs.length) return stopWalk();
+      return;
+    }
+    const step = Math.sign(d) * Math.min(speed, Math.abs(d)); // sub-pixel steps, so slow still looks smooth
+    if (leg.axis === "x") {
+      pos.x += step;
+      petWin.setPosition(Math.round(pos.x), floor);
+    } else {
+      pos.y += step;
+      const x = leg.edge === "left" ? leftXFor(nb, a) : rightXFor(nb, a); // stuck to its wall
+      petWin.setPosition(x, Math.round(pos.y));
+    }
   }, 16);
 }
+
+// When you put the dog down near a wall or the bottom, it settles onto it.
+ipcMain.on("pet:dropped", () => {
+  if (!petWin) return;
+  const b = petWin.getBounds();
+  const area = screen.getDisplayMatching(b).workArea;
+  const edge = edgeAt(b, area, 60);
+  if (edge === "left") petWin.setPosition(leftXFor(b, area), b.y);
+  else if (edge === "right") petWin.setPosition(rightXFor(b, area), b.y);
+  else if (edge === "bottom") petWin.setPosition(b.x, bottomYFor(b, area));
+  setEdge(edge === "free" ? "free" : edge);
+});
 
 // Hover is decided here from the real cursor position. Mouse enter/leave events are
 // unreliable on a window that resizes itself (macOS reports a false "leave" on every resize).
 let petHover = false;
+let petBubble = null; // where the speech bubble is inside the dog's window, if showing
+ipcMain.on("pet:bubble", (_e, r) => (petBubble = r));
 const DOG_ZONE = { w: 156, h: 124 }; // the dog's stage sits in the window's bottom-right corner
+const WALL_ZONE = { w: 124, h: 160 }; // turned sideways on a wall
 setInterval(() => {
   if (!petWin || petWin.isDestroyed()) return;
   const p = screen.getCursorScreenPoint();
   const b = petWin.getBounds();
-  const inside = p.x >= b.x + b.width - DOG_ZONE.w && p.x <= b.x + b.width && p.y >= b.y + b.height - DOG_ZONE.h && p.y <= b.y + b.height;
+  const size = store.getSettings().dogSize ?? 140; // the zone grows and shrinks with the dog
+  const flat = { w: Math.round(size + 16), h: Math.round(size * 0.77 + 16) };
+  const z = petEdge === "left" || petEdge === "right" ? { w: flat.h, h: flat.w + 4 } : flat;
+  const zx = petEdge === "left" ? b.x : b.x + b.width - z.w; // on the left wall the dog sits at the window's left
+  const onDog = p.x >= zx && p.x <= zx + z.w && p.y >= b.y + b.height - z.h && p.y <= b.y + b.height;
+  // once you're hovering, moving up onto the bubble itself (a pin you might click) keeps
+  // it open; the rest of the window doesn't, so moving away closes it straight away
+  const r = petBubble;
+  const onBubble = !!r && p.x >= b.x + r.x - 6 && p.x <= b.x + r.x + r.w + 6 && p.y >= b.y + r.y - 6 && p.y <= b.y + r.y + r.h + 24; // +24 bridges the gap down to the dog
+  const inside = onDog || (petHover && onBubble);
   if (inside !== petHover) {
     petHover = inside;
     petWin.webContents.send("pet:hover", inside);
     if (process.env.STASH_DEBUG) console.log(`[stash] ${process.uptime().toFixed(1)}s hover ${inside}`);
   }
-}, 120);
+}, 50); // ~20 checks a second, so hover starts and ends without a noticeable delay
 
 // ---- the dog peeks at your screen ------------------------------------------
 // Which app is in front. macOS's lsappinfo needs no extra permission.
@@ -410,6 +675,7 @@ ipcMain.on("pet:moveBy", (_e, dx, dy) => {
   if (!petWin) return;
   stopWalk();
   lastCarried = Date.now();
+  setEdge("free"); // held in the air while you carry it
   const [x, y] = petWin.getPosition();
   petWin.setPosition(Math.round(x + dx), Math.round(y + dy));
 });
@@ -429,7 +695,9 @@ ipcMain.on("pet:fit", (_e, w, h) => {
   const b = petWin.getBounds();
   if (b.width === w && b.height === h) return;
   if (process.env.STASH_DEBUG) console.log(`[stash] ${(process.uptime()).toFixed(1)}s dog window ${b.width}x${b.height} -> ${w}x${h}`);
-  petWin.setBounds({ x: b.x + b.width - w, y: b.y + b.height - h, width: w, height: h });
+  // keep the dog where it is: grow away from its wall (rightwards on the left wall)
+  const x = petEdge === "left" ? b.x : b.x + b.width - w;
+  petWin.setBounds({ x, y: b.y + b.height - h, width: w, height: h });
 });
 
 async function quickCapture() {
@@ -438,14 +706,37 @@ async function quickCapture() {
   petWin.webContents.send("pet:quickCapture", await readClipboard());
 }
 
+// Only one Stash at a time: opening it again just brings the window forward.
+// A test copy (with its own STASH_DIR) gets its own app folder, so it never collides
+// with the real, installed Stash.
+if (process.env.STASH_DIR) app.setPath("userData", path.join(process.env.STASH_DIR, ".electron"));
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on("second-instance", () => {
+  if (!mainWin) createMain();
+  else mainWin.show();
+  mainWin.focus();
+});
+
+// Open at login (only for the installed app, not while developing).
+function applyLoginItem() {
+  if (!app.isPackaged) return;
+  app.setLoginItemSettings({ openAtLogin: store.getSettings().openAtLogin !== false });
+}
+
 app.whenReady().then(() => {
+  applyLoginItem();
   protocol.handle("stash-media", (req) => {
     const name = path.basename(decodeURIComponent(new URL(req.url).pathname));
     return net.fetch(pathToFileURL(path.join(store.MEDIA, name)).toString());
   });
-  createMain();
+  // At login, just the dog wakes up; the Stash window opens when you ask for it.
+  const atLogin = app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin;
+  if (!atLogin) createMain();
   createPet();
   startServer();
+  syncPins();
+  watchForVideo();
+  setInterval(() => syncPins(), 60 * 60 * 1000); // checks hourly; only refetches every 12h
   const key = store.getSettings().hotkey || "Alt+Tab";
   if (!globalShortcut.register(key, quickCapture)) console.warn(`[stash] could not register hotkey ${key}`);
   app.on("activate", () => !mainWin && createMain());

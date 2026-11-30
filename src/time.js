@@ -115,20 +115,26 @@ export function pickNext(items, settings, now = new Date()) {
 }
 
 export function petPose(settings, now = new Date()) {
-  return dogPhase(now).pose;
+  return dogPhase(now, settings).pose;
 }
 
-// The dog's day, on the clock: busy morning, afternoon nap, lively evening,
-// drowsy from 11pm, fast asleep from 1am until it wakes at 7.
+// The dog's day, on the clock: busy morning, afternoon nap, lively evening, drowsy for
+// half an hour before bed, fast asleep until it wakes. Bedtime, wake time and the nap
+// come from Settings (defaults: asleep 10pm, awake 7am, nap 2–4:30).
 // `asleep` means curled up with zz: it murmurs instead of chatting.
-export function dogPhase(now = new Date()) {
+export function dogPhase(now = new Date(), settings = {}) {
   const h = now.getHours() + now.getMinutes() / 60;
-  if (h < 1) return { phase: "drowsy", pose: "half-asleep", asleep: false }; // midnight to 1am
-  if (h < 7) return { phase: "night", pose: "sleepy", asleep: true };
-  if (h < 8) return { phase: "waking", pose: "peek-sleepy", asleep: false };
-  if (h < 13) return { phase: "morning", pose: "peek-alert", asleep: false };
-  if (h < 14) return { phase: "lunch", pose: "lying", asleep: false };
-  if (h < 16.5) return { phase: "nap", pose: "sleepy", asleep: true };
-  if (h < 23) return { phase: "evening", pose: "peek-happy", asleep: false };
-  return { phase: "drowsy", pose: "half-asleep", asleep: false }; // 11pm to 1am
+  const bed = settings.bedtime ?? 22; // may be past midnight, e.g. 25 = 1am
+  const wake = settings.wakeTime ?? 7;
+  const nap = settings.nap !== false;
+  // hours since wake-up, so a bedtime after midnight still works
+  const since = (h - wake + 24) % 24;
+  const awakeFor = (bed - wake + 24) % 24 || 24;
+  if (since >= awakeFor) return { phase: "night", pose: "sleepy", asleep: true };
+  if (since >= awakeFor - 0.5) return { phase: "drowsy", pose: "half-asleep", asleep: false }; // the half hour before bed
+  if (since < 1) return { phase: "waking", pose: "peek-sleepy", asleep: false };
+  if (h >= 13 && h < 14) return { phase: "lunch", pose: "lying", asleep: false };
+  if (nap && h >= 14 && h < 16.5) return { phase: "nap", pose: "sleepy", asleep: true };
+  if (h >= 16.5 || h < wake) return { phase: "evening", pose: "peek-happy", asleep: false };
+  return { phase: "morning", pose: "peek-alert", asleep: false };
 }

@@ -15,6 +15,15 @@ Get the latest installer from [Releases](https://github.com/traghav24/stash/rele
 
 Open the file and drag Stash into Applications. The app isn't signed with an Apple developer account, so the first time, macOS will refuse to open it: go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. After that it opens normally.
 
+## Install it as an app
+
+```bash
+npm run build && npx electron-builder --mac dir --arm64
+ditto release/mac-arm64/Stash.app /Applications/Stash.app
+```
+
+Open Stash from Applications once and it adds itself to your login items, so the dog is there every time you start your Mac (Settings ▸ Startup to turn that off). At login only the dog appears; double-click it for the Stash window. Rebuild and re-copy after changing the code.
+
 ## Run it from source
 
 ```bash

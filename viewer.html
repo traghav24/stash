@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Pin</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #fffaf1; font-family: "Inter", system-ui, sans-serif; color: #2b2a33; overflow: hidden; user-select: none; }
+      body { display: flex; flex-direction: column; }
+      .bar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px; font-size: 11px; color: #7a7570;
+        -webkit-app-region: drag; /* the bar moves the window */ }
+      .bar button { -webkit-app-region: no-drag; border: 0; background: none; padding: 4px 0; font: inherit; color: inherit; cursor: pointer; }
+      .bar button:hover { color: #2b2a33; }
+      .link { text-decoration: underline; text-underline-offset: 3px; }
+      .zoom { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
+      .zoom button { width: 24px; height: 22px; border-radius: 6px; font-weight: 700; font-size: 13px; color: #2b2a33; }
+      .zoom button:hover { background: #ece4d6; }
+      .zoom .pct { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
+      .zoom .fit { width: auto; padding: 0 6px; font-weight: 500; font-size: 11px; }
+      /* the stage: the pin fits by default; zoom and pan move it inside */
+      .stage { position: relative; flex: 1; min-height: 0; margin: 12px 12px 0; overflow: hidden; border-radius: 10px; cursor: zoom-in; touch-action: none; }
+      .stage.zoomed { cursor: grab; }
+      .stage.panning { cursor: grabbing; }
+      img { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; pointer-events: none; animation: grow .22s cubic-bezier(.3, 1.4, .5, 1); }
+      .stage.smooth img { transition: transform .22s cubic-bezier(.3, 1.2, .5, 1); }
+      @keyframes grow { from { opacity: 0 } to { opacity: 1 } }
+      @media (prefers-reduced-motion: reduce) { img { animation: none; } .stage.smooth img { transition: none; } }
+    </style>
+  </head>
+  <body>
+    <div class="stage" id="stage"><img id="pin" alt="a pin from your quote board" /></div>
+    <div class="bar">
+      <span>scroll or pinch to zoom · drag to move · esc to close</span>
+      <span class="zoom">
+        <button id="out" aria-label="Zoom out">−</button>
+        <span class="pct" id="pct">fit</span>
+        <button id="in" aria-label="Zoom in">+</button>
+        <button id="fit" class="fit" aria-label="Fit to window">fit</button>
+      </span>
+      <button id="open" class="link" hidden>open on Pinterest ↗</button>
+    </div>
+    <script type="module">
+      // A pin from the quote board, big, with zoom and pan.
+      const q = new URLSearchParams(location.search);
+      const src = q.get("src");
+      const link = q.get("link");
+      const stage = document.getElementById("stage");
+      const img = document.getElementById("pin");
+      const pct = document.getElementById("pct");
+      const close = () => (window.stash ? window.stash.closeViewer() : window.close());
+
+      const MAX = 6; // 6x the fitted size
+      let fitScale = 1; // image px -> stage px when fitted
+      let z = 1; // zoom relative to fit
+      let tx = 0,
+        ty = 0; // image top-left inside the stage, in stage px
+
+      const nat = () => ({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+      const box = () => stage.getBoundingClientRect();
+
+      // keep the image covering the stage (or centred when smaller than it)
+      function clamp() {
+        const b = box();
+        const w = nat().w * fitScale * z;
+        const h = nat().h * fitScale * z;
+        tx = w <= b.width ? (b.width - w) / 2 : Math.min(0, Math.max(b.width - w, tx));
+        ty = h <= b.height ? (b.height - h) / 2 : Math.min(0, Math.max(b.height - h, ty));
+      }
+      function draw(smooth = false) {
+        clamp();
+        stage.classList.toggle("smooth", smooth);
+        img.style.width = nat().w + "px";
+        img.style.height = nat().h + "px";
+        img.style.transform = `translate(${tx}px, ${ty}px) scale(${fitScale * z})`;
+        stage.classList.toggle("zoomed", z > 1.01);
+        pct.textContent = z <= 1.01 ? "fit" : `${Math.round(z * 100)}%`;
+      }
+      function fit(smooth = false) {
+        const b = box();
+        fitScale = Math.min(b.width / nat().w, b.height / nat().h);
+        z = 1;
+        tx = ty = 0;
+        draw(smooth);
+      }
+      // zoom to `nz`, keeping the point under (cx, cy) in place
+      function zoomAt(nz, cx, cy, smooth = false) {
+        nz = Math.min(MAX, Math.max(1, nz));
+        const b = box();
+        const px = (cx ?? b.left + b.width / 2) - b.left;
+        const py = (cy ?? b.top + b.height / 2) - b.top;
+        const k = nz / z;
+        tx = px - (px - tx) * k;
+        ty = py - (py - ty) * k;
+        z = nz;
+        draw(smooth);
+      }
+
+      img.addEventListener("load", () => fit());
+      img.src = `stash-media://m/${encodeURIComponent(src || "")}`;
+      addEventListener("resize", () => {
+        const keep = z;
+        fit();
+        if (keep > 1) zoomAt(keep);
+      });
+
+      // scroll / trackpad pinch: zoom toward the cursor (two-finger scroll pans when zoomed)
+      stage.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          if (e.ctrlKey || e.metaKey || z <= 1.01) zoomAt(z * Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : 0.004)), e.clientX, e.clientY);
+          else {
+            tx -= e.deltaX;
+            ty -= e.deltaY;
+            draw();
+          }
+        },
+        { passive: false }
+      );
+
+      // drag to pan; a plain click closes only when not zoomed
+      let drag = null;
+      stage.addEventListener("pointerdown", (e) => {
+        drag = { x: e.clientX, y: e.clientY, moved: false };
+        stage.setPointerCapture(e.pointerId);
+      });
+      stage.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.x;
+        const dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+        drag.moved = true;
+        stage.classList.add("panning");
+        tx += dx;
+        ty += dy;
+        drag.x = e.clientX;
+        drag.y = e.clientY;
+        draw();
+      });
+      let lastUp = 0;
+      stage.addEventListener("pointerup", (e) => {
+        stage.classList.remove("panning");
+        const wasDrag = drag?.moved;
+        drag = null;
+        if (wasDrag) return;
+        const now = Date.now();
+        if (now - lastUp < 300) {
+          // double-click: zoom in there, or back to fit
+          lastUp = 0;
+          clearTimeout(closeTimer);
+          z > 1.01 ? fit(true) : zoomAt(2.5, e.clientX, e.clientY, true);
+          return;
+        }
+        lastUp = now;
+        // single click when not zoomed: close (after a beat, in case it's a double-click)
+        if (z <= 1.01) closeTimer = setTimeout(close, 300);
+      });
+      let closeTimer = null;
+
+      document.getElementById("in").addEventListener("click", () => zoomAt(z * 1.5, null, null, true));
+      document.getElementById("out").addEventListener("click", () => zoomAt(z / 1.5, null, null, true));
+      document.getElementById("fit").addEventListener("click", () => fit(true));
+      addEventListener("keydown", (e) => {
+        if (e.key === "Escape") close();
+        else if (e.key === "+" || e.key === "=") zoomAt(z * 1.5, null, null, true);
+        else if (e.key === "-") zoomAt(z / 1.5, null, null, true);
+        else if (e.key === "0") fit(true);
+      });
+
+      if (link && /^https?:\/\//.test(link)) {
+        const b = document.getElementById("open");
+        b.hidden = false;
+        b.addEventListener("click", () => window.stash?.openExternal(link));
+      }
+    </script>
+  </body>
+</html>

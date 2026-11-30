@@ -37,6 +37,8 @@ const LABELS = {
 };
 
 export const POSE_NAMES = Object.keys(POSES);
+// Height of the dog's stage for a given width (the stage is the same for every pose).
+export const stageHeight = (size) => Math.round((STAGE_H * size) / STAGE_W);
 
 // `size` is the stage width in px; every pose uses the same px-per-Figma-unit.
 export default function Dog({ pose = "lying", size = 120, className = "" }) {

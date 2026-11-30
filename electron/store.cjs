@@ -19,6 +19,23 @@ const DEFAULT_SETTINGS = {
   petWanders: true, // the dog strolls around when you're not using it
   petTalks: true, // the dog says little things now and then
   petPeeks: true, // the dog glances at your screen (a small screenshot to Claude, never saved)
+  openAtLogin: true, // Stash (and the dog) start when you log in
+  quoteBoard: "https://www.pinterest.com/croissantconnoisseur67/q-u-o-t-e-d/", // pins the dog shows on hover
+  quoteMix: 0.7, // share of hovers that show one of your pins (the rest: built-in quotes)
+  hideForVideo: true, // the dog steps out of view while a video is playing
+  // play-around knobs (Settings panel)
+  dogSize: 140, // px wide
+  strollEvery: 2, // minutes between strolls, roughly
+  walkSpeed: 1, // pace multiplier
+  zoomies: 0.2, // share of strolls that become zoomies
+  climbs: true, // strolls can climb the side walls
+  chatEvery: 2, // minutes between remarks, roughly
+  bedtime: 22, // falls asleep (24h; 25 = 1am)
+  wakeTime: 7,
+  nap: true, // afternoon nap 2-4:30
+  hoverDelay: 0.35, // seconds of hovering before a quote shows
+  canvasMode: "free", // free | themes | types
+  cardTilt: true,
   estimateRatio: {}, // per-cluster: how long things really take you vs. the guess
 };
 

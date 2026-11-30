@@ -24,6 +24,18 @@ function guessDomain(url) {
   }
 }
 
+// Without Claude, links are grouped by the kind of site rather than one pile per site.
+function linkTheme(domain) {
+  const d = domain || "";
+  if (/(^|\.)(x|twitter)\.com$/.test(d)) return "Tweets & threads";
+  if (/youtube\.com|youtu\.be|vimeo\.com/.test(d)) return "Videos";
+  if (/pinterest\./.test(d)) return "Pinterest finds";
+  if (/github\.com|gitlab\.com|codepen\.io|stackoverflow\.com/.test(d)) return "Code & repos";
+  if (/figma\.com|dribbble\.com|behance\.net|mobbin\.com/.test(d)) return "Design inspo";
+  if (/substack\.com|medium\.com/.test(d)) return "Reading list";
+  return "Reading list";
+}
+
 function fallback(item) {
   const text = [item.content, item.note].filter(Boolean).join(" ");
   const parsed = item.type === "note" || item.type === "text" ? chrono.parse(text, new Date(), { forwardDate: true }) : [];
@@ -37,7 +49,7 @@ function fallback(item) {
         file: /\.pdf$/i.test(item.file || "") ? "PDFs & docs" : "Files",
         code: "Code snippets",
         music: "Music",
-        link: domain ? `From ${domain}` : "Links",
+        link: linkTheme(domain),
         text: "Quotes & highlights",
         note: "Thoughts",
       }[item.type] || "Unsorted";
@@ -92,10 +104,10 @@ function client() {
   }
 }
 
-async function withClaude(item) {
+async function withClaude(item, opts = {}) {
   const c = client();
   if (!c) return null;
-  const clusters = [...new Set(store.list().map((i) => i.cluster))].filter((x) => x !== "Unsorted");
+  const clusters = opts.themes || [...new Set(store.list().filter((i) => i.enrichedBy === "claude").map((i) => i.cluster))].filter((x) => x && x !== "Unsorted");
   const now = new Date();
   const content = [];
   if (item.type === "image" && item.file) {
@@ -116,7 +128,7 @@ async function withClaude(item) {
     type: "text",
     text: [
       `Now: ${now.toString()}`,
-      `Existing clusters: ${clusters.join(", ") || "(none yet)"}`,
+      `Existing themes: ${clusters.join(", ") || "(none yet)"}`,
       `Item type: ${item.type}`,
       item.title ? `File/title: ${item.title}` : "",
       item.source ? `Source: ${item.source}` : "",
@@ -135,8 +147,11 @@ async function withClaude(item) {
     output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
     system:
       "You organize a person's digital commonplace book: things they saved from their screen plus quick notes and to-dos. " +
-      "Group items into broad, friendly topic clusters (2-3 words, e.g. 'Kitchen ideas', 'Type & lettering', 'Work admin'). " +
-      "Prefer reusing an existing cluster over inventing a near-duplicate. Tasks go in a topic cluster too, not a generic 'Tasks' one. " +
+      "Put each item in one broad, friendly theme (the `cluster` field: 1-3 words, e.g. 'Kitchen ideas', 'Type & lettering', 'Work admin', " +
+      "'Self-talk', 'Design inspo'). Aim for a compact set of roughly 6-12 themes across the whole collection: always reuse an existing " +
+      "theme when the item reasonably fits, and only start a new one for something genuinely different. Themes are about the subject, " +
+      "never the format (no 'Images', 'Links', 'Notes'). Tasks go in a topic theme too, not a generic 'Tasks' one. " +
+      "Add 2-5 short lowercase tags (specific subjects, people, tools or moods). " +
       "Resolve relative dates ('thursday', 'next week') against Now. Be generous but realistic with estimates: people with ADHD underestimate.",
     messages: [{ role: "user", content }],
   });
@@ -172,21 +187,55 @@ async function fetchTitle(url) {
   }
 }
 
-async function enrich(item) {
+// opts.themeOnly: re-sorting an old save only refreshes its theme and tags. Its dates,
+// plan status and done state stay exactly as they are (re-reading "tmr" today would move it).
+async function enrich(item, opts = {}) {
   if ((item.type === "link" || item.type === "music") && !item.title && item.source && /^https?:/.test(item.source)) {
     const title = await fetchTitle(item.source);
     if (title) item = store.update(item.id, { title });
   }
   let result = null;
   try {
-    result = await withClaude(item);
+    result = await withClaude(item, opts);
   } catch (err) {
     const status = err && err.status;
     if (status === 401 || status === 403 || /api key|credential|auth/i.test(String(err && err.message))) aiBroken = true;
     console.warn("[stash] Claude enrich failed, using local rules:", err && err.message);
   }
   const data = result || fallback(item);
+  if (opts.themeOnly) {
+    // a plan keeps living in Plans when sorted locally; Claude gives it a real topic
+    const cluster = !result && item.isTask ? item.cluster || "Plans" : data.cluster;
+    return store.update(item.id, { cluster, tags: data.tags || [], title: item.title || data.title, enriched: true, enrichedBy: result ? "claude" : "local" });
+  }
   return store.update(item.id, { ...data, title: item.title || data.title, enriched: true, enrichedBy: result ? "claude" : "local" });
+}
+
+// Re-sort every save into themes, oldest first, building one shared set of themes as it
+// goes. Reports progress after each item. Only themes and tags change.
+let sortingAll = false;
+async function sortAll(onProgress) {
+  if (sortingAll) return { busy: true };
+  sortingAll = true;
+  const list = store.list().slice().sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+  const themes = [];
+  let claude = 0;
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const it = await enrich(store.get(list[i].id), { themeOnly: true, themes });
+      if (it && it.enrichedBy === "claude") claude++;
+      if (it && it.cluster && !themes.includes(it.cluster)) themes.push(it.cluster);
+      onProgress && onProgress({ done: i + 1, total: list.length });
+    }
+  } finally {
+    sortingAll = false;
+  }
+  return { total: list.length, claude, themes };
+}
+
+// After you add or change a key in Settings, try Claude again.
+function resetAi() {
+  aiBroken = false;
 }
 
 // One playful line from the dog about a glance at your screen. The screenshot is only
@@ -227,4 +276,4 @@ async function dogComment(jpegBase64, app) {
   }
 }
 
-module.exports = { enrich, dogComment, aiAvailable: () => !!client() };
+module.exports = { enrich, sortAll, resetAi, dogComment, aiAvailable: () => !!client() };
