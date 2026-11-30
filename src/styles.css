@@ -32,6 +32,9 @@ h3 { font: 700 19px/1.1 var(--hand); margin: 18px 0 8px; }
   border-bottom: 2px solid var(--soft);
 }
 .topbar > * { -webkit-app-region: no-drag; }
+/* Anything floating over the window (Settings, a card, a sheet) must take clicks even where it
+   covers the title bar: on a Mac the drag region otherwise swallows them (the old ✕ bug). */
+.dkwrap, .dkwrap *, .sheetwrap, .sheetwrap * { -webkit-app-region: no-drag; }
 .brand { font: 700 26px/1 var(--hand); -webkit-app-region: drag; }
 .toggle { display: inline-flex; background: var(--soft); border-radius: 999px; padding: 3px; }
 .toggle button { border: 0; background: transparent; padding: 6px 16px; border-radius: 999px; font-weight: 600; }
