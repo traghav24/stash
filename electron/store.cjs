@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS = {
   petTalks: true, // the dog says little things now and then
   petPeeks: true, // the dog glances at your screen (a small screenshot to Claude, never saved)
   openAtLogin: true, // Stash (and the dog) start when you log in
-  quoteBoard: "https://www.pinterest.com/croissantconnoisseur67/q-u-o-t-e-d/", // pins the dog shows on hover
+  quoteBoard: "", // a public Pinterest board for hover pins (Settings ▸ Hover quotes); none by default
   quoteMix: 0.7, // share of hovers that show one of your pins (the rest: built-in quotes)
   hideForVideo: true, // the dog steps out of view while a video is playing
   // play-around knobs (Settings panel)
