@@ -44,6 +44,11 @@ export default function Settings({ settings, onClose }) {
   const [sortResult, setSortResult] = useState(null);
 
   useEffect(() => api.onSortProgress((p) => setSorting(p)), []);
+  const [upd, setUpd] = useState(null);
+  useEffect(() => {
+    api.updateStatus().then(setUpd);
+    return api.onUpdate(setUpd);
+  }, []);
   useEffect(() => {
     const k = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -201,6 +206,34 @@ export default function Settings({ settings, onClose }) {
                 <i style={{ width: `${Math.round((sorting.done / Math.max(1, sorting.total)) * 100)}%` }} />
               </div>
             )}
+          </div>
+        </Folder>
+
+        <Folder id="s-updates" title="Updates" defaultOpen={false}>
+          <Toggle label="Update Stash by itself" on={settings.autoUpdate !== false} onChange={(on) => set({ autoUpdate: on })} />
+          <Row label={`Version ${upd?.version || ""}`}>
+            {upd?.status === "ready" ? (
+              <button className="dk-chip" onClick={() => api.installUpdate()}>
+                Restart for {upd.latest}
+              </button>
+            ) : upd?.status === "unavailable" ? (
+              <span className="dk-help">only in the installed app</span>
+            ) : (
+              <button className="dk-chip" disabled={upd?.status === "checking" || upd?.status === "downloading"} onClick={() => api.checkUpdate().then(setUpd)}>
+                {upd?.status === "checking" ? "Checking…" : upd?.status === "downloading" ? `Getting ${upd.latest}…` : "Check now"}
+              </button>
+            )}
+          </Row>
+          <div className="dk-row dk-area">
+          <p className="dk-help">
+            {upd?.status === "current"
+              ? "You're on the latest version."
+              : upd?.status === "error"
+                ? `Couldn't update: ${upd.error}.`
+                : upd?.status === "ready"
+                  ? `${upd.latest} is downloaded. It goes in when you restart or quit Stash.`
+                  : "New versions come from GitHub Releases. Your saves in ~/Stash are never touched."}
+          </p>
           </div>
         </Folder>
 

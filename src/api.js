@@ -35,6 +35,10 @@ function browserApi() {
   };
   return {
     isElectron: false,
+    updateStatus: async () => ({ status: "unavailable" }),
+    checkUpdate: async () => ({ status: "unavailable" }),
+    installUpdate: async () => false,
+    onUpdate: () => () => {},
     list: async () => read().filter((i) => !i.archived),
     capture: async (input) => {
       const items = read();

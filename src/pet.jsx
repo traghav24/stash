@@ -414,6 +414,31 @@ function Pet() {
     return () => clearTimeout(t);
   }, [hover, busy, quote]);
 
+  // A new version downloaded in the background: the dog mentions it once, when it's free.
+  // Click the bubble to restart into it; otherwise it goes in next time Stash quits.
+  const [update, setUpdate] = useState(null);
+  useEffect(() => {
+    const take = (st) => setUpdate(st?.status === "ready" ? st.latest : null);
+    api.updateStatus().then(take);
+    return api.onUpdate(take);
+  }, []);
+  useEffect(() => {
+    if (!update || busy || say || walk || hover) return;
+    const key = "stash-update-told";
+    try {
+      if (localStorage.getItem(key) === update) return;
+    } catch {}
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(key, update);
+      } catch {}
+      const q = { text: `psst, I learned new tricks (v${update}). restart to see?`, update: true };
+      setSay(q);
+      setTimeout(() => setSay((cur) => (cur === q ? null : cur)), 25000);
+    }, 4000);
+    return () => clearTimeout(t);
+  }, [update, busy, say, walk, hover]);
+
   // Hovering for a moment counts as a pat.
   useEffect(() => {
     if (!hover) return setPetting(false);
@@ -560,15 +585,16 @@ function Pet() {
       {shown && !walk &&
         (!open && say && shown === say.text ? (
           <button
-            className={`bubble talk ${say.action ? "act" : ""}`}
+            className={`bubble talk ${say.action || say.update ? "act" : ""}`}
             key={shown}
             onClick={() => {
-              if (say.action) api.openMain(say.action); // e.g. open that card, or the Plans view
+              if (say.update) api.installUpdate(); // quits, swaps in the new version, opens it again
+              else if (say.action) api.openMain(say.action); // e.g. open that card, or the Plans view
               setSay(null);
             }}
           >
             {shown}
-            {say.action && <span className="bubble-go" aria-hidden="true"> ↗</span>}
+            {(say.action || say.update) && <span className="bubble-go" aria-hidden="true"> {say.update ? "↻" : "↗"}</span>}
           </button>
         ) : (
           showQuote && quote.pin && shown === `pin:${quote.pin}` ? (

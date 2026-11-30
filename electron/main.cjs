@@ -7,6 +7,7 @@ const http = require("http");
 const store = require("./store.cjs");
 const { enrich, sortAll, resetAi, dogComment, aiAvailable } = require("./enrich.cjs");
 const pins = require("./pins.cjs");
+const updater = require("./updater.cjs");
 
 // Keep the quote board fresh: on start, twice a day, and when you change the link.
 async function syncPins(force = false) {
@@ -418,6 +419,9 @@ ipcMain.handle("settings:set", (_e, patch) => {
   broadcast("settings:changed");
 });
 ipcMain.handle("clipboard:read", () => readClipboard());
+ipcMain.handle("update:status", () => updater.status());
+ipcMain.handle("update:check", () => updater.check({ manual: true }));
+ipcMain.handle("update:install", () => updater.install({ relaunch: true }) && app.quit());
 ipcMain.handle("app:openMain", (_e, nav) => {
   const fresh = !mainWin;
   if (fresh) createMain();
@@ -736,6 +740,7 @@ app.whenReady().then(() => {
   startServer();
   syncPins();
   watchForVideo();
+  updater.start((st) => broadcast("update:status", st), () => store.getSettings().autoUpdate !== false);
   setInterval(() => syncPins(), 60 * 60 * 1000); // checks hourly; only refetches every 12h
   const key = store.getSettings().hotkey || "Alt+Tab";
   if (!globalShortcut.register(key, quickCapture)) console.warn(`[stash] could not register hotkey ${key}`);
@@ -743,5 +748,9 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", (e) => e.preventDefault()); // keep the pet alive
-app.on("will-quit", () => globalShortcut.unregisterAll());
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
+  // a downloaded update goes in quietly when you quit (it opens again next time you start Stash)
+  if (updater.hasReady() && store.getSettings().autoUpdate !== false) updater.install({ relaunch: false });
+});
 

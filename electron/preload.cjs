@@ -43,5 +43,9 @@ contextBridge.exposeInMainWorld("stash", {
   onSettingsChanged: on("settings:changed"),
   onQuickCapture: on("pet:quickCapture"),
   onFed: on("pet:fed"),
+  updateStatus: () => ipcRenderer.invoke("update:status"),
+  checkUpdate: () => ipcRenderer.invoke("update:check"),
+  installUpdate: () => ipcRenderer.invoke("update:install"),
+  onUpdate: on("update:status"),
   isElectron: true,
 });

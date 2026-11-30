@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   petWanders: true, // the dog strolls around when you're not using it
   petTalks: true, // the dog says little things now and then
   petPeeks: true, // the dog glances at your screen (a small screenshot to Claude, never saved)
+  autoUpdate: true, // fetch new versions from GitHub Releases and install them
   openAtLogin: true, // Stash (and the dog) start when you log in
   quoteBoard: "", // a public Pinterest board for hover pins (Settings ▸ Hover quotes); none by default
   quoteMix: 0.7, // share of hovers that show one of your pins (the rest: built-in quotes)
