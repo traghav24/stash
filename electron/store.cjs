@@ -40,11 +40,47 @@ const DEFAULT_SETTINGS = {
   estimateRatio: {}, // per-cluster: how long things really take you vs. the guess
 };
 
+// A missing file just means "nothing yet". A file that exists but can't be read is set
+// aside untouched (items.unreadable-<time>.json) before Stash starts fresh, so the next
+// save can never write over it.
 function readJson(file, fallback) {
+  let text;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    text = fs.readFileSync(file, "utf8");
   } catch {
+    return fallback; // not there yet
+  }
+  try {
+    const data = JSON.parse(text);
+    if (Array.isArray(fallback) !== Array.isArray(data) || typeof data !== "object" || data === null) throw new Error("unexpected shape");
+    return data;
+  } catch (e) {
+    const aside = file.replace(/\.json$/, `.unreadable-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+    try {
+      fs.copyFileSync(file, aside);
+      console.warn(`[stash] ${path.basename(file)} couldn't be read (${e.message}); kept a copy at ${aside}`);
+    } catch (err) {
+      // couldn't keep a copy: stop rather than risk writing over it
+      throw new Error(`${file} is unreadable and couldn't be backed up: ${err.message}`);
+    }
     return fallback;
+  }
+}
+
+// One copy of your saves per day in ~/Stash/backups, the last 14 days.
+function dailyBackup() {
+  try {
+    if (!fs.existsSync(ITEMS)) return;
+    const dir = path.join(ROOT, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    const d = new Date();
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const today = path.join(dir, `items-${day}.json`);
+    if (!fs.existsSync(today)) fs.copyFileSync(ITEMS, today);
+    const old = fs.readdirSync(dir).filter((f) => /^items-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().slice(0, -14);
+    for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+  } catch (e) {
+    console.warn("[stash] backup:", e.message);
   }
 }
 
@@ -55,6 +91,8 @@ function writeJson(file, data) {
 }
 
 let items = readJson(ITEMS, []);
+dailyBackup();
+setInterval(dailyBackup, 60 * 60 * 1000).unref(); // and again past midnight if Stash stays open
 let settings = { ...DEFAULT_SETTINGS, ...readJson(SETTINGS, {}) };
 
 const id = () => crypto.randomBytes(6).toString("hex");
