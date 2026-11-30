@@ -62,6 +62,8 @@ function browserApi() {
       write(items);
     },
     reenrich: async () => {},
+    sortAll: async () => ({ total: 0, claude: 0, themes: [] }),
+    onSortProgress: () => () => {},
     getSettings: async () => ({ ...settings(), ai: false, root: "browser storage" }),
     setSettings: async (p) => {
       try {
@@ -72,6 +74,10 @@ function browserApi() {
     readClipboard: async () => ({ kind: "text", text: "" }),
     openMain: async () => {},
     petPeek: async () => ({ app: null, text: null }),
+    pinsList: async () => [],
+    viewPin: async () => {},
+    closeViewer: () => {},
+    onPinsChanged: () => () => {},
     onNavigate: () => () => {},
     openExternal: async (url) => window.open(url, "_blank"),
     reveal: async () => {},
@@ -81,9 +87,12 @@ function browserApi() {
     petSetOpen: () => {},
     petWander: () => {},
     // in a browser test harness, ask the parent page to resize the frame like Electron would
+    petBubble: () => {},
     petFit: (w, h) => window.parent !== window && window.parent.postMessage({ petFit: [w, h] }, "*"),
     petStopWalk: () => {},
     onWalk: () => () => {},
+    onEdge: () => () => {},
+    petDropped: () => {},
     onHover: () => () => {},
     onItemsChanged: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
     onSettingsChanged: (fn) => (listeners.add(fn), () => listeners.delete(fn)),

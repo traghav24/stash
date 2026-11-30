@@ -1,10 +1,13 @@
 import { createRoot } from "react-dom/client";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "./api.js";
-import Dog from "./Dog.jsx";
+import { api, mediaUrl } from "./api.js";
+import Dog, { stageHeight } from "./Dog.jsx";
 import { useStash, useNow, captureFromDataTransfer, attachmentsFromDataTransfer, filesToAttachments, saveAttachment } from "./useStash.js";
 import { adjustedEstimate, fmtDuration, hasTime, isOpenTask, minutesLeftToday, dogPhase } from "./time.js";
-import { pickQuip, bedtimeLine, appLine, touchLine, dragLine, fedLine, leaveLine, hoverLine } from "./quips.js";
+let liveSettings = {}; // kept current by the Pet component, for helpers outside it
+const dogPhaseNow = () => dogPhase(new Date(), liveSettings);
+import { pickQuip, bedtimeLine, appLine, touchLine, dragLine, fedLine, leaveLine, byeLine } from "./quips.js";
+import { nextQuote } from "./quotes.js";
 import "./pet.css";
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -71,12 +74,20 @@ function Pet() {
   useEffect(() => {
     const el = inner.current;
     if (!el) return;
+    // also tell the app where the bubble is, so hovering it (and only it) keeps it open
+    const reportBubble = () => {
+      const bub = el.querySelector(".bubble");
+      const r = bub && bub.getBoundingClientRect();
+      api.petBubble(r ? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null);
+    };
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
       api.petFit(r.width, r.height);
+      reportBubble();
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    addEventListener("resize", reportBubble); // the window has moved around the bubble
+    return () => (ro.disconnect(), removeEventListener("resize", reportBubble));
   }, []);
 
   // The text box grows with what you type (CSS caps it, then it scrolls).
@@ -130,7 +141,10 @@ function Pet() {
   };
   useEffect(() => api.onFed(() => feed(1)), []); // saves from the Dia extension count too
   useEffect(() => api.onHover((h) => setHover(!!h)), []);
-  useEffect(() => api.onWalk((w) => setWalk(w.walking ? { dir: w.dir } : null)), []);
+  useEffect(() => api.onWalk((w) => setWalk(w.walking ? { dir: w.dir, edge: w.edge || "bottom", run: !!w.run } : null)), []);
+  // which surface the dog is on when resting: the bottom, a side wall, or wherever you put it
+  const [edge, setEdge] = useState("bottom");
+  useEffect(() => api.onEdge((e) => setEdge(e || "bottom")), []);
   useEffect(
     () =>
       api.onQuickCapture((clip) => {
@@ -161,12 +175,25 @@ function Pet() {
     api.petSetOpen(false);
   };
 
+  // Closed without saving: a little goodbye (most of the time), and a promise to keep
+  // anything you typed (always). Saving has its own reaction, so it doesn't use this.
+  const dismiss = () => {
+    const hadDraft = !!text.trim();
+    close();
+    if (!hadDraft && Math.random() > 0.7) return;
+    setFidget("hop");
+    later(() => setFidget(null), 600);
+    clearTimeout(touchTimer.current);
+    setTouch({ text: byeLine({ draft: hadDraft, asleep: dogPhaseNow().asleep }) });
+    touchTimer.current = setTimeout(() => setTouch(null), 2400);
+  };
+
   const addAtts = (more) => more.length && setAtts((a) => [...a, ...more]);
   const save = async () => {
     // with attachments, the text becomes their note; on its own it's a note, link or to-do
     if (atts.length) for (const a of atts) await saveAttachment(a, text.trim());
     else if (text.trim()) await api.capture({ content: text });
-    else return close();
+    else return dismiss(); // Enter on an empty card just closes it
     const n = Math.max(1, atts.length);
     setText("");
     close();
@@ -181,7 +208,8 @@ function Pet() {
     .map((i) => ({ i, mins: (new Date(i.due) - now) / 60000 }))
     .filter((x) => x.mins > 0 && x.mins <= 60)
     .sort((a, b) => a.mins - b.mins)[0];
-  const { pose: timeOfDay, asleep } = dogPhase(now);
+  liveSettings = settings;
+  const { pose: timeOfDay, asleep } = dogPhase(now, settings);
 
   // Priority: carried > walking > something dragged over > reaction > typing > working > heads-up > being petted > hover > passing face > time of day
   const pose = carried
@@ -207,6 +235,37 @@ function Pet() {
 
   const idle = !open && !hover && !over && !carried && !walk && !mood && !say;
 
+  // What's actually drawn lags `pose` a touch: changes crossfade, and the dog wakes up
+  // (or dozes off) through an in-between face instead of snapping from asleep to excited.
+  const [shownPose, setShownPose] = useState(pose);
+  const [fadingPose, setFadingPose] = useState(null);
+  const shownRef = useRef(pose);
+  const stepTimer = useRef(null);
+  const fadeTimer = useRef(null);
+  useEffect(() => {
+    clearTimeout(stepTimer.current);
+    const swap = (p) => {
+      if (p === shownRef.current) return;
+      setFadingPose(shownRef.current);
+      shownRef.current = p;
+      setShownPose(p);
+      clearTimeout(fadeTimer.current);
+      fadeTimer.current = setTimeout(() => setFadingPose(null), 300);
+    };
+    const from = shownRef.current;
+    if (pose === from) return;
+    const SLEEPING = ["sleepy", "half-asleep"];
+    const moving = !!walk || carried; // already on the move: no time for a stretch
+    if (SLEEPING.includes(from) && !SLEEPING.includes(pose) && pose !== "peek-sleepy" && !moving) {
+      swap("peek-sleepy"); // blink awake first
+      stepTimer.current = setTimeout(() => swap(pose), 520);
+    } else if (pose === "sleepy" && !SLEEPING.includes(from) && from !== "peek-sleepy" && !moving) {
+      swap("half-asleep"); // get drowsy first
+      stepTimer.current = setTimeout(() => swap(pose), 900);
+    } else swap(pose);
+  }, [pose]);
+  useEffect(() => () => (clearTimeout(stepTimer.current), clearTimeout(fadeTimer.current)), []);
+
   // Freeze whatever shape the dog has when your cursor arrives, until it leaves.
   useEffect(() => {
     setHeldPose(hover ? face || timeOfDay : null);
@@ -218,15 +277,16 @@ function Pet() {
     if (!idle || reducedMotion()) return;
     const t = setTimeout(
       () => {
-        if (!asleep && !running && Math.random() < 0.35) {
+        if (asleep) return; // a sleeping dog just sleeps
+        if (!running && Math.random() < 0.35) {
           setFace(pick(IDLE_FACES));
           later(() => setFace(null), rand(2200, 4200));
         } else {
-          setFidget(asleep ? "dream" : pick(FIDGETS));
+          setFidget(pick(FIDGETS));
           later(() => setFidget(null), 1100);
         }
       },
-      rand(asleep ? 9000 : 4500, asleep ? 16000 : 9000)
+      rand(60000, 120000) // the odd fidget, every minute or two
     );
     return () => clearTimeout(t);
   }, [idle, asleep, running, face, fidget]);
@@ -238,8 +298,10 @@ function Pet() {
   const headsUp = !!nextTimed;
   useEffect(() => {
     if (!idle || !wanders || isWorking || headsUp) return;
-    // awake: every 8-20s; asleep: a sleepy wander every minute or so
-    const t = setTimeout(() => api.petWander(), asleep ? rand(45000, 90000) : rand(8000, 20000));
+    // awake: a stroll every 1-3 minutes; asleep: the odd sleepy wander every 6-12 minutes
+    // roughly every `strollEvery` minutes (Settings ▸ The dog); four times rarer asleep
+    const every = (settings.strollEvery ?? 2) * 60000 * (asleep ? 4 : 1);
+    const t = setTimeout(() => api.petWander(), rand(every * 0.6, every * 1.4));
     return () => clearTimeout(t);
   }, [idle, wanders, asleep, isWorking, headsUp, walk]);
 
@@ -297,7 +359,9 @@ function Pet() {
       } else {
         show(pickQuip({ items: st.items, settings: st.settings, asleep: st.asleep, recent: recent() }));
       }
-      schedule(st.asleep ? rand(6, 12) * 60000 : rand(70000, 180000));
+      // roughly every `chatEvery` minutes (Settings ▸ The dog); much quieter asleep
+      const every = (st.settings.chatEvery ?? 2) * 60000;
+      schedule(st.asleep ? rand(6, 12) * 60000 : rand(every * 0.6, every * 1.5));
     };
     const schedule = (ms) => {
       clearTimeout(timer);
@@ -307,17 +371,48 @@ function Pet() {
     return () => clearTimeout(timer);
   }, []);
 
-  // Each hover gets its own line (never one of the last few).
-  const [hoverText, setHoverText] = useState(null);
-  const hoverRecent = useRef([]);
+  // Every hover: a quote you haven't seen recently. It stays while your cursor does,
+  // so there's time to read it.
+  const [quote, setQuote] = useState(null);
+  const [boardPins, setBoardPins] = useState([]);
   useEffect(() => {
-    if (hover) setHoverText(hoverLine({ items, settings, asleep, recent: hoverRecent.current }));
+    const load = () =>
+      api.pinsList().then((p) => {
+        setBoardPins(p || []);
+        // decode every pin ahead of time, so one is never waiting on its image
+        for (const pin of p || []) {
+          const im = new Image();
+          im.src = mediaUrl(pin.file);
+          im.decode?.().catch(() => {});
+        }
+      });
+    load();
+    return api.onPinsChanged(load);
+  }, []);
+  // The quote is the quietest thing the dog does. It waits for a still, deliberate
+  // hover, and steps aside for anything else going on: a drag, a drop, a reaction,
+  // a walk, the card. After an interruption it waits until your cursor leaves and returns.
+  const quoteBlocked = useRef(false);
+  const busy = over || carried || !!walk || !!touch || !!mood || open;
+  useEffect(() => {
+    if (!hover) {
+      quoteBlocked.current = false;
+      setQuote(null);
+    }
   }, [hover]);
-
-  // A pat gets a reaction about two times in three.
   useEffect(() => {
-    if (petting) blurt(asleep ? "patSleepy" : "pat", 0.65);
-  }, [petting]);
+    if (busy && hover) {
+      quoteBlocked.current = true;
+      setQuote(null);
+    }
+  }, [busy, hover]);
+  useEffect(() => {
+    if (!hover || busy || quote || quoteBlocked.current) return;
+    const t = setTimeout(() => {
+      if (!quoteBlocked.current) setQuote(nextQuote(boardPins, settings.quoteMix ?? 0.7));
+    }, (settings.hoverDelay ?? 0.35) * 1000); // long enough to ignore a brush-past (Settings ▸ Hover quotes)
+    return () => clearTimeout(t);
+  }, [hover, busy, quote]);
 
   // Hovering for a moment counts as a pat.
   useEffect(() => {
@@ -328,22 +423,30 @@ function Pet() {
 
   // ---- the speech bubble ---------------------------------------------------
   let bubble = null;
-  if (running) {
+  const showQuote = hover && quote && !busy;
+  if (touch) bubble = touch.text; // a reaction always comes first
+  else if (showQuote) bubble = quote.pin ? `pin:${quote.pin}` : quote.text;
+  else if (running) {
     bubble = `${fmtDuration(runningEl) || "0 min"} in${runningEl > adjustedEstimate(running, settings) ? " · past your guess" : ""}`;
   } else if (nextTimed) bubble = `${nextTimed.i.title.slice(0, 22)} in ${Math.round(nextTimed.mins)} min`;
-  else if (touch) bubble = touch.text;
   else if (say) bubble = say.text;
-  else if (petting && !asleep) bubble = "♥";
-  else if (hover && hoverText) bubble = hoverText;
 
   const shown = open ? touch?.text : bubble; // with the card open, only reactions show
 
   // The drawings face left, so flip when walking right.
   const facing = walk ? (walk.dir > 0 ? -1 : 1) : 1;
+  // On a wall the dog turns 90°, feet against the wall, head the way it's going (up when resting).
+  const side = carried ? "free" : walk?.edge || edge;
+  const onWall = side === "left" || side === "right";
+  const goingDown = walk && walk.dir > 0;
+  const orient =
+    side === "left" ? (goingDown ? "rotate(90deg) scaleX(-1)" : "rotate(90deg)") : side === "right" ? (goingDown ? "rotate(-90deg)" : "rotate(-90deg) scaleX(-1)") : `scaleX(${facing})`;
+  const DOG_W = settings.dogSize ?? 140; // Settings ▸ The dog ▸ Size
+  const DOG_H = stageHeight(DOG_W);
 
   return (
     <div
-      className={`pet ${open ? "open" : ""} ${over ? "over" : ""}`}
+      className={`pet ${open ? "open" : ""} ${over ? "over" : ""} edge-${side} ${onWall ? "on-wall" : ""}`}
       onDragEnter={(e) => {
         e.preventDefault();
         dragDepth.current += 1;
@@ -430,7 +533,7 @@ function Pet() {
                 e.preventDefault();
                 save();
               }
-              if (e.key === "Escape") close();
+              if (e.key === "Escape") dismiss();
               if (e.key === "Backspace" && !text && atts.length) setAtts((x) => x.slice(0, -1));
             }}
           />
@@ -468,12 +571,26 @@ function Pet() {
             {say.action && <span className="bubble-go" aria-hidden="true"> ↗</span>}
           </button>
         ) : (
-          <div className="bubble" key={shown}>
-            {shown}
-          </div>
+          showQuote && quote.pin && shown === `pin:${quote.pin}` ? (
+            // one of your Pinterest pins, shown whole
+            <button className="bubble quote pin" key={shown} onClick={() => api.viewPin(quote.pin, quote.link)} title="Click to enlarge">
+              <img src={mediaUrl(quote.pin)} alt={quote.title || "a pin from your quote board"} draggable={false} />
+              <span className="pin-zoom" aria-hidden="true">⤢</span>
+              {quote.title && <span className="q-by">{quote.title}</span>}
+            </button>
+          ) : showQuote && shown === quote.text ? (
+            <div className="bubble quote" key={shown}>
+              <span className="q-text">“{quote.text}”</span>
+              <span className="q-by">— {quote.by}</span>
+            </div>
+          ) : (
+            <div className="bubble" key={shown}>
+              {shown}
+            </div>
+          )
         ))}
       <div
-        className={`dogwrap ${walk ? "walking" : ""} ${fidget ? `fidget-${fidget}` : ""} ${carried ? "carried" : ""}`}
+        className={`dogwrap ${walk ? "walking" : ""} ${walk?.run ? "sprinting" : ""} ${fidget ? `fidget-${fidget}` : ""} ${carried ? "carried" : ""}`}
         style={{ "--facing": facing }}
         // In the app, hover comes from the real cursor position (see onHover). In a browser, use mouse events.
         onMouseEnter={() => !api.isElectron && setHover(true)}
@@ -503,6 +620,7 @@ function Pet() {
           drag.current = null;
           if (wasDrag) {
             setCarried(false);
+            api.petDropped(); // settles onto a wall or the bottom if it's near one
             blurt("drop", 0.45);
             setFidget("land");
             later(() => setFidget(null), 500);
@@ -517,13 +635,22 @@ function Pet() {
             return;
           }
           lastClick.current = now;
-          if (open) close();
+          if (open) dismiss();
           else openCard();
         }}
       >
-        <div className="flip">
-          <div className="posepop" key={pose}>
-            <Dog pose={pose} size={140} />
+        {/* the box swaps width and height on a wall, so the window fits the turned dog */}
+        <div className="orient" style={{ width: onWall ? DOG_H : DOG_W, height: onWall ? DOG_W : DOG_H }}>
+        <div className="flip" style={{ width: DOG_W, height: DOG_H, transform: `translate(-50%, -50%) ${orient}`, "--facing": facing }}>
+          <div className="poses" style={{ width: DOG_W, height: DOG_H }}>
+            {fadingPose && (
+              <div className="posefade out" key={`out-${fadingPose}`} aria-hidden="true">
+                <Dog pose={fadingPose} size={DOG_W} />
+              </div>
+            )}
+            <div className="posefade in" key={shownPose}>
+              <Dog pose={shownPose} size={DOG_W} />
+            </div>
           </div>
           {walk && (
             // little dust puffs kicked up behind the running dog
@@ -533,6 +660,7 @@ function Pet() {
               <i />
             </span>
           )}
+        </div>
         </div>
       </div>
       </div>

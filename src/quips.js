@@ -10,8 +10,8 @@ const short = (s, n = 28) => {
 
 // ---- time of day ----------------------------------------------------------
 // Matches the dog's own day (see dogPhase in time.js).
-function timeLines(now) {
-  const { phase } = dogPhase(now);
+function timeLines(now, settings) {
+  const { phase } = dogPhase(now, settings);
   return {
     waking: ["*big stretch* good morning", "still waking up… give me a sec", "early start? i'll get my tiny coffee", "rise and dump"],
     morning: ["morning brain is the best brain. use it!", "i'm SO awake right now 🐾", "one thing at a time. i'll hold the rest", "big focus energy today", "have you had water? i had water"],
@@ -157,13 +157,13 @@ export function appLine(app) {
 // Pick something to say. `recent` holds the last lines said, so nothing repeats too soon.
 export function pickQuip({ items, settings, now = new Date(), asleep, recent = [] }) {
   if (asleep) {
-    const nap = dogPhase(now).phase === "nap";
+    const nap = dogPhase(now, settings).phase === "nap";
     return { text: pick(nap ? ["zzz… afternoon nap", "zzz… wake me at 4:30", "mm… five more minutes", "zzz… dreaming about your plans"] : ["zzz… *snore*", "zzz… you should be asleep too", "mm… it's so late… bed…", "zzz… dreaming about tomorrow"]) };
   }
   const pool = [
     ...planLines(items, settings, now),
     ...resurface(items, now),
-    ...timeLines(now).map((text) => ({ text, weight: 1 })),
+    ...timeLines(now, settings).map((text) => ({ text, weight: 1 })),
     ...FUN.map((text) => ({ text, weight: 0.4 })),
   ].filter((q) => !recent.includes(q.text));
   if (!pool.length) return { text: pick(FUN) };
@@ -230,6 +230,19 @@ const ATTACH = {
 export const attachLine = (kind = "file", n = 1) =>
   n > 1 ? sample([`${n} snacks on your note!`, `nom ×${n}, all attached`, `${n} things clipped on ✓`]) : sample(ATTACH[kind] || FED.attach);
 export const leaveLine = () => sample(LEAVE);
+
+// Closing the card without saving.
+const BYE = {
+  plain: ["ok, i'll be here", "later!", "no worries", "call me anytime", "*goes back to guarding*", "bye bye", "i'll be right here", "ok ok"],
+  sleepy: ["*goes back to napping*", "mm… ok", "zzz… later", "*yawns* ok"],
+  draft: ["i'll keep your draft warm", "draft saved for later", "your words are safe with me", "keeping that for you", "it'll be here when you're back"],
+};
+let lastBye = null;
+export const byeLine = ({ draft = false, asleep = false } = {}) => {
+  const list = (draft ? BYE.draft : asleep ? BYE.sleepy : BYE.plain).filter((t) => t !== lastBye); // never the same twice running
+  lastBye = sample(list);
+  return lastBye;
+};
 
 // ---- when you hover over the dog ------------------------------------------------------
 // Something different each time: a hello, a hint, what's next, or the time you have left.

@@ -30,8 +30,10 @@ const roughH = (it) => (it.type === "image" ? 230 : it.type === "code" ? 190 : i
 
 // The canvas is a dump: every card sits wherever it landed. Cards you've moved keep
 // their spot (item.pos); the rest are tossed onto a free patch, oldest first.
-export default function Canvas({ items, onOpen }) {
-  const [view, setView] = useState({ x: 40, y: 30, z: 1 });
+// `matches` (a Set of ids, or null) is the current search: matching cards stay bright,
+// the rest fade back. `focusId` is the match to glide to.
+export default function Canvas({ items, onOpen, matches = null, focusId = null, tilt = true }) {
+  const [view, setView] = useState({ x: 40, y: 76, z: 1 });
   const [drag, setDrag] = useState(null); // { id, x, y }
   const [front, setFront] = useState([]); // most recently touched cards sit on top
   const [local, setLocal] = useState({}); // drops shown instantly, before the save comes back
@@ -83,6 +85,24 @@ export default function Canvas({ items, onOpen }) {
   }, [cards]);
 
   const posOf = (it) => (drag && drag.id === it.id ? drag : it.pos || scatter[it.id] || { x: 0, y: 0 });
+
+  // glide the board so the focused search match sits in the middle
+  const [gliding, setGliding] = useState(false);
+  useEffect(() => {
+    if (!focusId || !ref.current) return;
+    const it = cards.find((c) => c.id === focusId);
+    if (!it) return;
+    const p = it.pos || scatter[it.id];
+    if (!p) return;
+    const r = ref.current.getBoundingClientRect();
+    setGliding(true);
+    setView((v) => {
+      const z = Math.max(v.z, 0.8);
+      return { z, x: r.width / 2 - (p.x + CARD_W / 2) * z, y: r.height / 2 - (p.y + 70) * z };
+    });
+    const t = setTimeout(() => setGliding(false), 450);
+    return () => clearTimeout(t);
+  }, [focusId]);
 
   const hasItems = items.length > 0;
   useEffect(() => {
@@ -185,18 +205,20 @@ export default function Canvas({ items, onOpen }) {
       }}
       onPointerUp={() => (pan.current = null)}
     >
-      <div className="world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
+      <div className={`world ${gliding ? "gliding" : ""}`} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
         {cards.map((it) => {
           const p = posOf(it);
           const isDragging = drag?.id === it.id;
           const age = daysBetween(new Date(it.lastTouched || it.createdAt), new Date());
           const fade = age > 14 ? Math.max(0.6, 1 - (age - 14) / 60) : 1; // things you haven't touched drift back
+          const isMatch = matches ? matches.has(it.id) : false;
+          const dim = matches && !isMatch;
           return (
             <div
               key={it.id}
               data-id={it.id}
-              className={`cardslot ${isDragging ? "dragging" : ""}`}
-              style={{ transform: `translate(${p.x}px, ${p.y}px)`, zIndex: isDragging ? 999 : order(it.id), opacity: fade }}
+              className={`cardslot ${isDragging ? "dragging" : ""} ${isMatch ? "match" : ""} ${dim ? "dim" : ""} ${focusId === it.id ? "focused" : ""}`}
+              style={{ transform: `translate(${p.x}px, ${p.y}px)`, zIndex: isDragging ? 999 : focusId === it.id ? 500 : isMatch ? 50 + order(it.id) : order(it.id), opacity: dim ? 0.14 : fade }}
               onPointerDown={(e) => onCardDown(e, it)}
               onPointerMove={onCardMove}
               onPointerUp={(e) => onCardUp(e, it)}
@@ -210,7 +232,7 @@ export default function Canvas({ items, onOpen }) {
               aria-label={`Open ${it.title || it.content || "card"}`}
               onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(it.id))}
             >
-              <div className="tilt" style={{ "--tilt": `${tiltFor(it.id)}deg` }}>
+              <div className="tilt" style={{ "--tilt": `${tilt ? tiltFor(it.id) : 0}deg` }}>
                 <ItemCard item={it} />
               </div>
             </div>
@@ -219,7 +241,7 @@ export default function Canvas({ items, onOpen }) {
       </div>
       <div className="zoomctl">
         <button onClick={() => setView((v) => ({ ...v, z: Math.min(2.5, v.z * 1.2) }))} aria-label="Zoom in">+</button>
-        <button onClick={() => setView({ x: 40, y: 30, z: 1 })} aria-label="Reset view">◎</button>
+        <button onClick={() => setView({ x: 40, y: 76, z: 1 })} aria-label="Reset view">◎</button>
         <button onClick={() => setView((v) => ({ ...v, z: Math.max(0.25, v.z / 1.2) }))} aria-label="Zoom out">−</button>
       </div>
     </div>

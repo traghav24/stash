@@ -1,12 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.js";
 import { useStash, captureFromDataTransfer } from "./useStash.js";
 import Canvas from "./Canvas.jsx";
 import Plans from "./Plans.jsx";
 import ItemDetail from "./ItemDetail.jsx";
 import Settings from "./Settings.jsx";
+import SortedView from "./SortedView.jsx";
+import { searchItems } from "./search.js";
 
 const VIEW_KEY = "stash-view";
+const MODE_KEY = "stash-canvas-mode";
+const recall = (k, d) => {
+  try {
+    return localStorage.getItem(k) || d;
+  } catch {
+    return d;
+  }
+};
 
 export default function App() {
   const { items, settings } = useStash();
@@ -22,6 +32,22 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef(null);
+  // canvas: free-form board, or a tidy view by theme / by type; plus search
+  const [mode, setMode] = useState(() => recall(MODE_KEY, null));
+  const canvasMode = mode || settings.canvasMode || "free";
+  const [query, setQuery] = useState("");
+  const [hit, setHit] = useState(0);
+  const searchRef = useRef(null);
+  const results = useMemo(() => (query.trim() ? searchItems(items, query) : null), [items, query]);
+  const matchIds = useMemo(() => (results ? new Set(results.map((i) => i.id)) : null), [results]);
+  useEffect(() => setHit(0), [query]);
+  const chooseMode = (m) => {
+    setMode(m);
+    try {
+      localStorage.setItem(MODE_KEY, m);
+    } catch {}
+  };
+  const step = (d) => results && results.length && setHit((h) => (h + d + results.length) % results.length);
 
   useEffect(() => {
     try {
@@ -48,6 +74,13 @@ export default function App() {
       if (!(await captureFromDataTransfer(e.clipboardData))) await api.captureClipboardImage("");
     };
     const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        // ⌘F: search the canvas
+        e.preventDefault();
+        setView("canvas");
+        setTimeout(() => searchRef.current?.focus(), 0);
+        return;
+      }
       if (e.target.closest("input, textarea")) return;
       if (e.key === "/" || (e.key === "n" && !e.metaKey)) {
         e.preventDefault();
@@ -114,7 +147,64 @@ export default function App() {
       </header>
 
       <main className="stage">
-        {view === "canvas" ? <Canvas items={items} onOpen={setOpenId} /> : <Plans items={items} settings={settings} onOpen={setOpenId} />}
+        {view === "canvas" ? (
+          <>
+            <div className="canvasbar">
+              <div className={`searchbox ${query ? "active" : ""}`}>
+                <span className="searchicon" aria-hidden="true">⌕</span>
+                <input
+                  ref={searchRef}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search your stash  ⌘F"
+                  aria-label="Search your stash"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setQuery("");
+                      e.currentTarget.blur();
+                    } else if (e.key === "Enter" || e.key === "ArrowDown") {
+                      e.preventDefault();
+                      e.shiftKey ? step(-1) : step(1);
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      step(-1);
+                    }
+                  }}
+                />
+                {query && (
+                  <>
+                    <span className="scount">{results.length ? (canvasMode === "free" ? `${hit + 1} of ${results.length}` : `${results.length} found`) : "nothing yet"}</span>
+                    {canvasMode === "free" && results.length > 1 && (
+                      <>
+                        <button className="snav" onClick={() => step(-1)} aria-label="Previous match">↑</button>
+                        <button className="snav" onClick={() => step(1)} aria-label="Next match">↓</button>
+                      </>
+                    )}
+                    <button className="snav" onClick={() => setQuery("")} aria-label="Clear search">✕</button>
+                  </>
+                )}
+              </div>
+              <div className="toggle sm" role="tablist" aria-label="Canvas layout">
+                {[
+                  ["free", "Free"],
+                  ["themes", "Themes"],
+                  ["types", "Types"],
+                ].map(([k, label]) => (
+                  <button key={k} role="tab" aria-selected={canvasMode === k} className={canvasMode === k ? "on" : ""} onClick={() => chooseMode(k)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {canvasMode === "free" ? (
+              <Canvas items={items} onOpen={setOpenId} matches={matchIds} focusId={results && results.length ? results[hit]?.id : null} tilt={settings.cardTilt !== false} />
+            ) : (
+              <SortedView items={results || items} by={canvasMode} onOpen={setOpenId} query={query} />
+            )}
+          </>
+        ) : (
+          <Plans items={items} settings={settings} onOpen={setOpenId} />
+        )}
       </main>
 
       {dragging && <div className="dropveil">drop it, I'll sort it</div>}

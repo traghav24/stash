@@ -41,7 +41,9 @@
 .dogwrap:active { cursor: grabbing; }
 .pet.over .dogwrap { transform: scale(1.14); }
 .dogwrap.carried { transform: rotate(-8deg) translateY(-6px); filter: drop-shadow(0 14px 12px rgba(43, 42, 51, 0.22)); }
-.flip { transform: scaleX(var(--facing, 1)); transition: transform .2s; }
+/* the dog's box; on a wall it is turned 90° (see pet.jsx) */
+.orient { position: relative; }
+.flip { position: absolute; left: 50%; top: 50%; transition: transform .25s ease; }
 .posepop { animation: pop .32s cubic-bezier(.3, 1.6, .5, 1); transform-origin: bottom center; }
 .dog { transform-origin: bottom center; }
 .dog svg { width: 100%; height: 100%; overflow: visible; display: block; }
@@ -49,13 +51,9 @@
 @keyframes pop { 0% { transform: scale(.86, .9) } 60% { transform: scale(1.05, 1.03) } 100% { transform: scale(1) } }
 
 /* each pose's own loop */
-.dog-lying, .dog-sleepy, .dog-half-asleep, .dog-peek-sleepy { animation: breathe 3.6s ease-in-out infinite; }
-.dog-peek-alert, .dog-peek-happy, .dog-peek-smile, .dog-peek-tongue, .dog-peek-tongue-wide { animation: bob 2.8s ease-in-out infinite; }
-.dog-holding { animation: wiggle 2.4s ease-in-out infinite; }
-.dog-thinking, .dog-sit-confused { animation: ponder 3.2s ease-in-out infinite; }
+/* A resting dog stays still. Motion is only for real moments: excitement when something
+   is dragged over, a glow when fed (both short-lived), and walking. */
 .dog-peek-starry, .dog-glowing { animation: bounce .55s ease-in-out infinite; }
-.dog-peek-shy { animation: nuzzle 1.4s ease-in-out infinite; }
-.dog-peek-surprised { animation: shiver .18s linear infinite; }
 .walking .dog-running { animation: run .6s cubic-bezier(.45, 0, .55, 1) infinite; }
 
 @keyframes breathe { 50% { transform: scale(1.02, 1.045) } }
@@ -73,7 +71,6 @@
   75%  { transform: translateY(-5px) rotate(2deg) scale(1, 1.01); }
   100% { transform: translateY(0) rotate(0) scale(1.04, .95); }
 }
-.flip { position: relative; }
 /* dust trails behind (the drawing faces left, so behind is to the right; .flip mirrors it) */
 .dust { position: absolute; right: 2px; bottom: 4px; width: 40px; height: 20px; pointer-events: none; }
 .dust i { position: absolute; bottom: 0; right: 0; width: 9px; height: 9px; border-radius: 50%; background: #e8e0d2; border: 1.5px solid var(--ink); opacity: 0; animation: puff 1.2s ease-out infinite; }
@@ -97,7 +94,7 @@
 .fidget-land { animation: land .45s ease-out; }
 @keyframes hop { 0% { transform: translateY(0) } 35% { transform: translateY(-18px) scale(.96, 1.05) } 70% { transform: translateY(0) scale(1.06, .93) } 100% { transform: none } }
 @keyframes tilt { 0%, 100% { transform: rotate(0) } 30%, 70% { transform: rotate(-9deg) } }
-@keyframes look { 0%, 100% { transform: scaleX(var(--facing, 1)) } 30%, 70% { transform: scaleX(calc(var(--facing, 1) * -1)) } }
+@keyframes look { 0%, 100% { transform: translate(-50%, -50%) scaleX(var(--facing, 1)) } 30%, 70% { transform: translate(-50%, -50%) scaleX(calc(var(--facing, 1) * -1)) } }
 @keyframes wag { 0%, 100% { transform: rotate(0) } 20% { transform: rotate(4deg) } 40% { transform: rotate(-4deg) } 60% { transform: rotate(3deg) } 80% { transform: rotate(-2deg) } }
 @keyframes stretch { 0%, 100% { transform: scale(1) } 40% { transform: scale(1.12, .88) } 70% { transform: scale(.96, 1.05) } }
 @keyframes sniff { 0%, 100% { transform: translateX(0) } 20% { transform: translateX(-4px) } 40% { transform: translateX(-2px) } 60% { transform: translateX(-5px) } }
@@ -178,3 +175,43 @@
 
 /* with the card open, a dragged-over dog just perks up: no wiggle */
 .pet.open.over .dogwrap { animation: none; transform: scale(1.05); }
+
+/* a quote on hover: a little smaller, with the author underneath */
+.bubble.quote { display: flex; flex-direction: column; gap: 3px; max-width: 230px; padding: 7px 11px 6px; text-align: left; white-space: normal; }
+.q-text { font: 700 16px/1.15 "Gaegu", cursive; }
+.q-by { font: 500 10px/1.2 "Inter", sans-serif; color: #7a7570; align-self: flex-end; }
+
+/* a pin from your quote board: the image, whole */
+.bubble.quote.pin { padding: 5px; max-width: 250px; }
+.bubble.quote.pin img { display: block; width: 236px; max-width: 100%; height: auto; max-height: 420px; object-fit: contain; border-radius: 9px; }
+
+/* pins can be clicked to see them big */
+.bubble.quote.pin { position: relative; cursor: zoom-in; font: inherit; color: inherit; }
+.bubble.quote.pin:hover { box-shadow: 2px 3px 0 var(--ink); }
+.pin-zoom { position: absolute; top: 9px; right: 9px; width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center;
+  background: rgba(255, 250, 241, .92); border: 1.5px solid var(--ink); font: 700 12px/1 "Inter", sans-serif; opacity: 0; transition: opacity .15s; }
+.bubble.quote.pin:hover .pin-zoom { opacity: 1; }
+
+/* on the left wall the dog sits at the window's left edge */
+.pet.edge-left { align-items: flex-start; }
+.pet.edge-left .petinner { right: auto; left: 0; align-items: flex-start; padding: 22px 14px 8px 4px; }
+.pet.edge-right .petinner { padding-right: 4px; }
+/* the look-over-the-shoulder fidget would un-turn the dog for a moment on a wall */
+.pet.on-wall .fidget-look .flip { animation: none; }
+
+/* zoomies: a quicker, bouncier stride and more dust */
+.walking.sprinting .dog-running { animation: run .28s cubic-bezier(.45, 0, .55, 1) infinite; }
+.sprinting .dust i { animation-duration: .5s; }
+
+/* pose changes crossfade instead of snapping */
+.poses { position: relative; }
+.posefade { position: absolute; inset: 0; transform-origin: bottom center; }
+.posefade.in { animation: poseIn .28s ease-out both; }
+.posefade.out { animation: poseOut .28s ease-in both; pointer-events: none; }
+@keyframes poseIn { from { opacity: 0; transform: scale(.97, .96) } to { opacity: 1; transform: none } }
+@keyframes poseOut { from { opacity: 1 } to { opacity: 0; transform: scale(1.01) } }
+@media (prefers-reduced-motion: reduce) { .posefade.in, .posefade.out { animation-duration: .01s; } }
+
+/* quotes and pins arrive with a quick fade, not the springy grow */
+.bubble.quote { animation: quoteIn .14s ease-out; }
+@keyframes quoteIn { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }
