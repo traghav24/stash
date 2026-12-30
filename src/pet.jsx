@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { api, mediaUrl } from "./api.js";
 import Dog, { stageHeight } from "./Dog.jsx";
@@ -177,6 +177,96 @@ function usePetPose(pose, moving) {
   return [layer, drawing];
 }
 
+function usePetPanel(show, textarea) {
+  const [panel, setPanel] = useState(null);
+  const [limits, setLimits] = useState(undefined);
+  const panelWindow = useRef(null);
+  const content = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!show || (panelWindow.current && !panelWindow.current.closed)) return;
+    const child = window.open("about:blank", "stash-pet-panel");
+    if (!child) return;
+    panelWindow.current = child;
+    const doc = child.document;
+    doc.title = "Stash capture";
+    doc.body.classList.add("pet-panel-page");
+    const base = doc.createElement("base");
+    base.href = document.baseURI;
+    doc.head.append(base);
+    const pendingStyles = [];
+    for (const style of document.head.querySelectorAll("style, link[rel='stylesheet']")) {
+      const copy = style.cloneNode(true);
+      if (style.tagName === "LINK" && new URL(style.href).origin === window.location.origin) {
+        pendingStyles.push(new Promise((resolve) => {
+          copy.addEventListener("load", resolve, { once: true });
+          copy.addEventListener("error", resolve, { once: true });
+        }));
+      }
+      doc.head.append(copy);
+    }
+    Promise.all(pendingStyles).then(() => {
+      if (panelWindow.current === child && !child.closed) setPanel(child);
+    });
+  }, [show]);
+
+  useEffect(() => () => {
+    panelWindow.current?.close();
+    panelWindow.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!api.isElectron) return;
+    if (!show) {
+      api.panelHide();
+      return;
+    }
+    const el = content.current;
+    if (!panel || !el) return;
+    let fit;
+    let frame;
+    let measureFrame;
+    const reveal = () => {
+      if (!fit || fit.bounds.width !== panel.innerWidth || fit.bounds.height !== panel.innerHeight) return;
+      if (el.offsetWidth > panel.innerWidth || el.offsetHeight > panel.innerHeight) return;
+      for (const part of el.querySelectorAll(".petcard:not([data-fitted]), .bubble:not([data-fitted])")) {
+        part.dataset.fitted = "";
+        if (part.classList.contains("petcard")) textarea.current?.focus({ preventScroll: true });
+      }
+      cancelAnimationFrame(frame);
+      const id = fit.id;
+      frame = requestAnimationFrame(() => api.panelReady(id));
+    };
+    const measure = () => {
+      measureFrame = undefined;
+      const { width, height } = el.getBoundingClientRect();
+      api.panelFit(width, height, !!el.querySelector(".petcard"));
+    };
+    const scheduleMeasure = () => { measureFrame ??= requestAnimationFrame(measure); };
+    const unsubscribe = api.onPanelLayout((layout) => {
+      fit = layout;
+      const { maxWidth, maxHeight } = layout;
+      setLimits((previous) => previous?.maxWidth === maxWidth && previous.maxHeight === maxHeight ? previous : { maxWidth, maxHeight });
+      reveal();
+    });
+    const sizes = new ResizeObserver(scheduleMeasure);
+    const children = new MutationObserver(scheduleMeasure);
+    sizes.observe(el);
+    children.observe(el, { childList: true });
+    panel.addEventListener("resize", reveal);
+    return () => {
+      unsubscribe();
+      sizes.disconnect();
+      children.disconnect();
+      cancelAnimationFrame(measureFrame);
+      cancelAnimationFrame(frame);
+      panel.removeEventListener("resize", reveal);
+    };
+  }, [show, panel, textarea]);
+
+  return { panel, content, limits };
+}
+
 
 function Pet() {
   const { items, settings } = useStash();
@@ -246,10 +336,8 @@ function Pet() {
       const dog = el.querySelector(".dogwrap");
       const { paddingLeft, paddingRight } = getComputedStyle(el);
       const dogWidthWithPadding = dog.offsetWidth + parseFloat(paddingLeft) + parseFloat(paddingRight);
-      const bubble = el.querySelector(".bubble");
-      const bubbleBounds = bubble && { x: bubble.offsetLeft, y: bubble.offsetTop, w: bubble.offsetWidth, h: bubble.offsetHeight };
       el.style.setProperty("--dog-width-with-padding", `${dogWidthWithPadding}px`);
-      api.petFit(r.width, r.height, dogWidthWithPadding, !!el.querySelector(".petcard"), bubbleBounds);
+      api.petFit(r.width, r.height, dogWidthWithPadding);
       if (!api.isElectron) reveal();
     };
     const unsubscribe = api.onPetLayout((layout) => {
@@ -407,6 +495,7 @@ function Pet() {
     const closeEmptyCard = () => {
       if (!pickingFile.current && !pendingAttachments.current && !drag.current?.moved) close({ resume: true });
     };
+    if (api.isElectron) return api.onPanelBlur(closeEmptyCard);
     window.addEventListener("blur", closeEmptyCard);
     return () => window.removeEventListener("blur", closeEmptyCard);
   }, [open, text, atts.length, close]);
@@ -698,54 +787,10 @@ function Pet() {
     maxHeight: Math.min(600, window.screen.availHeight),
   } : undefined;
 
-  return (
-    <div
-      className={`pet ${open ? "open" : ""} ${over ? "over" : ""} edge-${side} ${onWall ? "on-wall" : ""} ${api.isElectron && showQuote ? "quote-active" : ""}`}
-      onDragEnter={(e) => {
-        e.preventDefault();
-        dragDepth.current += 1;
-        if (dragDepth.current > 1) return; // moving between the dog's own parts
-        api.petStopWalk();
-        setOver(true);
-        // it notices what you're bringing and gets excited about it (quietly if you're writing)
-        clearTimeout(touchTimer.current);
-        if (!open) setTouch({ text: dragLine(dragKind(e.dataTransfer)), drag: true });
-      }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "copy";
-      }}
-      onDragLeave={() => {
-        dragDepth.current = Math.max(0, dragDepth.current - 1);
-        if (dragDepth.current > 0) return;
-        setOver(false);
-        // took it away? sometimes it's a little disappointed
-        clearTimeout(touchTimer.current);
-        if (!open && Math.random() < 0.4) {
-          setTouch({ text: leaveLine() });
-          touchTimer.current = setTimeout(() => setTouch(null), 2200);
-        } else setTouch(null);
-      }}
-      onDrop={async (e) => {
-        e.preventDefault();
-        dragDepth.current = 0;
-        setOver(false);
-        const count = Math.max(1, [...(e.dataTransfer.items || [])].filter((i) => i.kind === "file").length);
-        if (open) {
-          // card is open: attach it, so it gets saved together with the note
-          const t = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"); // read before any await
-          if (await attach(attachmentsFromDataTransfer(e.dataTransfer))) return;
-          if (t) {
-            setText((x) => (x ? x + " " : "") + t.trim());
-            ateIntoCard([{}]);
-          } else setTouch(null);
-          return;
-        }
-        if (await captureFromDataTransfer(e.dataTransfer, "")) feed(count);
-        else setTouch(null);
-      }}
-    >
-      <div className="petinner" ref={inner} style={cardWindowLimits}>
+  const showPanel = api.isElectron && (open || (!!shown && !walk && !showQuote));
+  const { panel, content, limits } = usePetPanel(showPanel, ta);
+  const panelContents = (
+    <>
       {open && (
         <div className="petcard">
           {atts.length > 0 && (
@@ -834,6 +879,58 @@ function Pet() {
             </div>
           )
         ))}
+    </>
+  );
+
+  return (
+    <div
+      className={`pet ${open ? "open" : ""} ${over ? "over" : ""} edge-${side} ${onWall ? "on-wall" : ""} ${api.isElectron && showQuote ? "quote-active" : ""}`}
+      onDragEnter={(e) => {
+        e.preventDefault();
+        dragDepth.current += 1;
+        if (dragDepth.current > 1) return; // moving between the dog's own parts
+        api.petStopWalk();
+        setOver(true);
+        // it notices what you're bringing and gets excited about it (quietly if you're writing)
+        clearTimeout(touchTimer.current);
+        if (!open) setTouch({ text: dragLine(dragKind(e.dataTransfer)), drag: true });
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current > 0) return;
+        setOver(false);
+        // took it away? sometimes it's a little disappointed
+        clearTimeout(touchTimer.current);
+        if (!open && Math.random() < 0.4) {
+          setTouch({ text: leaveLine() });
+          touchTimer.current = setTimeout(() => setTouch(null), 2200);
+        } else setTouch(null);
+      }}
+      onDrop={async (e) => {
+        e.preventDefault();
+        dragDepth.current = 0;
+        setOver(false);
+        const count = Math.max(1, [...(e.dataTransfer.items || [])].filter((i) => i.kind === "file").length);
+        if (open) {
+          // card is open: attach it, so it gets saved together with the note
+          const t = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"); // read before any await
+          if (await attach(attachmentsFromDataTransfer(e.dataTransfer))) return;
+          if (t) {
+            setText((x) => (x ? x + " " : "") + t.trim());
+            ateIntoCard([{}]);
+          } else setTouch(null);
+          return;
+        }
+        if (await captureFromDataTransfer(e.dataTransfer, "")) feed(count);
+        else setTouch(null);
+      }}
+    >
+      <div className="petinner" ref={inner} style={api.isElectron ? undefined : cardWindowLimits}>
+        {!api.isElectron && panelContents}
       <div
         className={`dogwrap ${walk ? "walking" : ""} ${walk?.run ? "sprinting" : ""} ${fidget ? `fidget-${fidget}` : ""} ${carried ? "carried" : ""}`}
         style={{ "--facing": facing }}
@@ -901,6 +998,10 @@ function Pet() {
         </div>
       </div>
       </div>
+      {showPanel && panel && createPortal(
+        <div className="pet-panel" ref={content} style={limits}>{panelContents}</div>,
+        panel.document.body,
+      )}
     </div>
   );
 }
