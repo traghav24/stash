@@ -96,6 +96,7 @@ function browserApi() {
     petStopWalk: () => {},
     onWalk: () => () => {},
     onEdge: () => () => {},
+    onDogOffset: () => () => {},
     petDropped: () => {},
     onHover: () => () => {},
     onItemsChanged: (fn) => (listeners.add(fn), () => listeners.delete(fn)),

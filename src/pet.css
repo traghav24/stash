@@ -33,6 +33,7 @@
    .posepop  = a little pop whenever the pose changes
    .dog      = the pose's own loop (breathing, bouncing, wagging) */
 .dogwrap {
+  position: relative;
   cursor: grab;
   filter: drop-shadow(0 4px 8px rgba(43, 42, 51, 0.18));
   transform-origin: bottom center;

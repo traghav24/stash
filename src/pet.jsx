@@ -54,6 +54,7 @@ function Pet() {
   const [heldPose, setHeldPose] = useState(null); // the shape kept while you hover
   const [say, setSay] = useState(null); // something the dog is saying: { text, action }
   const [touch, setTouch] = useState(null); // a quick reaction to being patted, picked up or put down
+  const [dogOffsetX, setDogOffsetX] = useState(0);
   const touchRecent = useRef([]);
   const lastClick = useRef(0); // for telling a double-click apart
   const dragDepth = useRef(0); // drag enter/leave fire for every child, so count them
@@ -73,6 +74,7 @@ function Pet() {
   const timers = useRef([]);
 
   // Size the window to exactly what's showing.
+  useEffect(() => api.onDogOffset(setDogOffsetX), []);
   useEffect(() => {
     const el = inner.current;
     if (!el) return;
@@ -84,7 +86,10 @@ function Pet() {
     };
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
-      api.petFit(r.width, r.height);
+      const dog = el.querySelector(".dogwrap");
+      const { paddingLeft, paddingRight } = getComputedStyle(el);
+      const dogWidthWithPadding = dog.offsetWidth + parseFloat(paddingLeft) + parseFloat(paddingRight);
+      api.petFit(r.width, r.height, dogWidthWithPadding);
       reportBubble();
     });
     ro.observe(el);
@@ -620,7 +625,7 @@ function Pet() {
         ))}
       <div
         className={`dogwrap ${walk ? "walking" : ""} ${walk?.run ? "sprinting" : ""} ${fidget ? `fidget-${fidget}` : ""} ${carried ? "carried" : ""}`}
-        style={{ "--facing": facing }}
+        style={{ "--facing": facing, left: dogOffsetX }}
         // In the app, hover comes from the real cursor position (see onHover). In a browser, use mouse events.
         onMouseEnter={() => !api.isElectron && setHover(true)}
         onMouseLeave={() => !api.isElectron && setHover(false)}

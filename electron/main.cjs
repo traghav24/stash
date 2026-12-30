@@ -29,6 +29,8 @@ protocol.registerSchemesAsPrivileged([{ scheme: "stash-media", privileges: { sta
 
 let mainWin = null;
 let petWin = null;
+let petWindowShift = { x: 0, y: 0 };
+let dogOffsetX = 0;
 
 function load(win, page) {
   if (DEV) win.loadURL(`http://localhost:5173/${page}`);
@@ -65,6 +67,8 @@ function createMain() {
 
 function createPet() {
   const { workArea } = screen.getPrimaryDisplay();
+  petWindowShift = { x: 0, y: 0 };
+  dogOffsetX = 0;
   petWin = new BrowserWindow({
     width: PET.small.w,
     height: PET.small.h,
@@ -620,7 +624,7 @@ function cursorOnDog(p, b) {
   const size = store.getSettings().dogSize ?? 140; // the zone grows and shrinks with the dog
   const flat = { w: Math.round(size + 16), h: Math.round(size * 0.77 + 16) };
   const z = petEdge === "left" || petEdge === "right" ? { w: flat.h, h: flat.w + 4 } : flat;
-  const zx = petEdge === "left" ? b.x : b.x + b.width - z.w; // on the left wall the dog sits at the window's left
+  const zx = (petEdge === "left" ? b.x : b.x + b.width - z.w) + dogOffsetX;
   return p.x >= zx && p.x <= zx + z.w && p.y >= b.y + b.height - z.h && p.y <= b.y + b.height;
 }
 
@@ -698,18 +702,33 @@ ipcMain.on("pet:setOpen", (_e, open) => {
   if (open) petWin.focus();
 });
 
-// The window is exactly as big as what's showing (dog, bubble, card), so it never
-// blocks clicks on the apps behind it. It grows up-and-left so the dog stays put.
-ipcMain.on("pet:fit", (_e, w, h) => {
-  if (!petWin) return;
+// Fit the card or bubble inside the display while retaining the dog's resting anchor.
+ipcMain.on("pet:fit", (_e, w, h, dogWidthWithPadding) => {
+  if (!petWin || ![w, h, dogWidthWithPadding].every(Number.isFinite)) return;
   w = Math.max(60, Math.min(600, Math.ceil(w)));
   h = Math.max(60, Math.min(600, Math.ceil(h)));
   const b = petWin.getBounds();
-  if (b.width === w && b.height === h) return;
+  const area = screen.getDisplayMatching(b).workArea;
+  const onLeft = petEdge === "left";
+  // Undo the previous clamp before resizing so closing the card restores the spot.
+  const preferredX = b.x - petWindowShift.x + (onLeft ? 0 : b.width - w);
+  const preferredY = b.y - petWindowShift.y + b.height - h;
+  const x = Math.max(area.x, Math.min(preferredX, area.x + area.width - w));
+  const y = Math.max(area.y, Math.min(preferredY, area.y + area.height - h));
+  petWindowShift = { x: x - preferredX, y: y - preferredY };
+
+  // The card can move sideways without moving the dog along with it.
+  const room = Math.max(0, w - dogWidthWithPadding);
+  const offset = onLeft
+    ? Math.min(room, Math.max(0, -petWindowShift.x))
+    : Math.max(-room, Math.min(0, -petWindowShift.x));
+  if (offset !== dogOffsetX) {
+    dogOffsetX = offset;
+    petWin.webContents.send("pet:dogOffset", offset);
+  }
+  if (b.x === x && b.y === y && b.width === w && b.height === h) return;
   if (process.env.STASH_DEBUG) console.log(`[stash] ${(process.uptime()).toFixed(1)}s dog window ${b.width}x${b.height} -> ${w}x${h}`);
-  // keep the dog where it is: grow away from its wall (rightwards on the left wall)
-  const x = petEdge === "left" ? b.x : b.x + b.width - w;
-  petWin.setBounds({ x, y: b.y + b.height - h, width: w, height: h });
+  petWin.setBounds({ x, y, width: w, height: h });
 });
 
 async function quickCapture() {
