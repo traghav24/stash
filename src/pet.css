@@ -33,17 +33,29 @@
    .posepop  = a little pop whenever the pose changes
    .dog      = the pose's own loop (breathing, bouncing, wagging) */
 .dogwrap {
+  --dog-offset-room: max(0px, calc(100vw - var(--dog-width-with-padding, 100vw)));
+  position: relative;
+  left: clamp(calc(-1 * var(--dog-offset-room)), var(--dog-offset-x, 0px), var(--dog-offset-room));
+  flex: none;
   cursor: grab;
+  touch-action: none;
   filter: drop-shadow(0 4px 8px rgba(43, 42, 51, 0.18));
   transform-origin: bottom center;
   transition: transform 0.25s cubic-bezier(.3, 1.6, .5, 1);
 }
 .dogwrap:active { cursor: grabbing; }
 .pet.over .dogwrap { transform: scale(1.14); }
-.dogwrap.carried { transform: rotate(-8deg) translateY(-6px); filter: drop-shadow(0 14px 12px rgba(43, 42, 51, 0.22)); }
+.dogwrap.carried { transform: rotate(-5deg) translateY(-6px); filter: drop-shadow(0 14px 12px rgba(43, 42, 51, 0.22)); }
 /* the dog's box; on a wall it is turned 90° (see pet.jsx) */
 .orient { position: relative; }
-.flip { position: absolute; left: 50%; top: 50%; transition: transform .25s ease; }
+.flip {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  scale: var(--facing, 1) 1;
+  transition: rotate .25s ease;
+}
 .posepop { animation: pop .32s cubic-bezier(.3, 1.6, .5, 1); transform-origin: bottom center; }
 .dog { transform-origin: bottom center; }
 .dog svg { width: 100%; height: 100%; overflow: visible; display: block; }
@@ -86,7 +98,7 @@
 /* one-off fidgets */
 .fidget-hop { animation: hop .6s ease-out; }
 .fidget-tilt { animation: tilt 1s ease-in-out; }
-.fidget-look .flip { animation: look 1s ease-in-out; }
+.fidget-look .flip { animation: look 1s steps(1, end); }
 .fidget-wiggle { animation: wag .9s ease-in-out; }
 .fidget-stretch { animation: stretch 1.1s ease-in-out; }
 .fidget-sniff { animation: sniff .9s ease-in-out; }
@@ -94,7 +106,10 @@
 .fidget-land { animation: land .45s ease-out; }
 @keyframes hop { 0% { transform: translateY(0) } 35% { transform: translateY(-18px) scale(.96, 1.05) } 70% { transform: translateY(0) scale(1.06, .93) } 100% { transform: none } }
 @keyframes tilt { 0%, 100% { transform: rotate(0) } 30%, 70% { transform: rotate(-9deg) } }
-@keyframes look { 0%, 100% { transform: translate(-50%, -50%) scaleX(var(--facing, 1)) } 30%, 70% { transform: translate(-50%, -50%) scaleX(calc(var(--facing, 1) * -1)) } }
+@keyframes look {
+  0%, 70%, 100% { scale: var(--facing, 1) 1; }
+  30% { scale: calc(var(--facing, 1) * -1) 1; }
+}
 @keyframes wag { 0%, 100% { transform: rotate(0) } 20% { transform: rotate(4deg) } 40% { transform: rotate(-4deg) } 60% { transform: rotate(3deg) } 80% { transform: rotate(-2deg) } }
 @keyframes stretch { 0%, 100% { transform: scale(1) } 40% { transform: scale(1.12, .88) } 70% { transform: scale(.96, 1.05) } }
 @keyframes sniff { 0%, 100% { transform: translateX(0) } 20% { transform: translateX(-4px) } 40% { transform: translateX(-2px) } 60% { transform: translateX(-5px) } }
@@ -106,6 +121,7 @@
 }
 
 .bubble {
+  flex: none;
   background: var(--paper);
   border: 2px solid var(--ink);
   border-radius: 14px 14px 4px 14px;
@@ -119,19 +135,28 @@
   line-height: 1.1;
   text-align: center;
   overflow-wrap: anywhere;
-  animation: bubble .35s cubic-bezier(.3, 1.6, .5, 1);
+  animation: bubble .35s ease-out;
   transform-origin: bottom right;
 }
 @keyframes bubble { 0% { transform: scale(.6); opacity: 0 } 100% { transform: scale(1); opacity: 1 } }
 .petcard {
+  display: flex;
+  flex-direction: column;
   width: 300px;
+  max-width: 100%;
+  min-height: 0;
+  overflow-y: auto;
   background: var(--paper);
   border: 2px solid var(--ink);
   border-radius: 16px;
   padding: 10px;
   margin-bottom: 6px;
   box-shadow: 3px 4px 0 rgba(43, 42, 51, 0.15);
+  opacity: 0;
+  transition: opacity .14s ease-out;
 }
+.petcard[data-fitted] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .petcard { transition: none; } }
 .petcard textarea {
   display: block;
   width: 100%;
@@ -145,14 +170,14 @@
   color: var(--ink);
   outline: none;
 }
-.atts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 132px; overflow-y: auto; }
+.atts { display: flex; flex: none; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 132px; overflow-y: auto; }
 .att { position: relative; border: 2px solid var(--ink); border-radius: 10px; background: #fff; overflow: hidden; animation: bubble .3s cubic-bezier(.3, 1.6, .5, 1); }
 .att-image img { display: block; height: 58px; max-width: 120px; object-fit: cover; }
 .att-file { display: flex; align-items: center; gap: 6px; padding: 6px 22px 6px 6px; max-width: 200px; }
 .fileglyph { flex: none; font: 700 9px/1 "Inter", sans-serif; background: #fde3c4; border-radius: 6px; padding: 8px 5px; letter-spacing: .02em; }
 .att-file .filename { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attx { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: var(--ink); color: var(--paper); font-size: 12px; line-height: 18px; padding: 0; cursor: pointer; }
-.petrow { display: flex; gap: 12px; align-items: center; font-size: 12px; }
+.petrow { display: flex; flex: none; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 12px; }
 .petrow .hint { margin-left: auto; }
 .petrow .link { background: none; border: none; padding: 0; color: var(--ink); text-decoration: underline; cursor: pointer; font: inherit; }
 .hint { opacity: 0.55; }
@@ -196,6 +221,8 @@
 .pet.edge-left { align-items: flex-start; }
 .pet.edge-left .petinner { right: auto; left: 0; align-items: flex-start; padding: 22px 14px 8px 4px; }
 .pet.edge-right .petinner { padding-right: 4px; }
+.pet.edge-left .fidget-land { transform-origin: bottom left; }
+.pet.edge-right .fidget-land { transform-origin: bottom right; }
 /* the look-over-the-shoulder fidget would un-turn the dog for a moment on a wall */
 .pet.on-wall .fidget-look .flip { animation: none; }
 
@@ -203,15 +230,25 @@
 .walking.sprinting .dog-running { animation: run .28s cubic-bezier(.45, 0, .55, 1) infinite; }
 .sprinting .dust i { animation-duration: .5s; }
 
-/* pose changes crossfade instead of snapping */
-.poses { position: relative; }
-.posefade { position: absolute; inset: 0; transform-origin: bottom center; }
-.posefade.in { animation: poseIn .28s ease-out both; }
-.posefade.out { animation: poseOut .28s ease-in both; pointer-events: none; }
-@keyframes poseIn { from { opacity: 0; transform: scale(.97, .96) } to { opacity: 1; transform: none } }
-@keyframes poseOut { from { opacity: 1 } to { opacity: 0; transform: scale(1.01) } }
-@media (prefers-reduced-motion: reduce) { .posefade.in, .posefade.out { animation-duration: .01s; } }
+.pose-motion { transform-origin: bottom center; }
 
 /* quotes and pins arrive with a quick fade, not the springy grow */
 .bubble.quote { animation: quoteIn .14s ease-out; }
+.bubble:not([data-fitted]), .petcard:not([data-fitted]) { visibility: hidden; animation: none; }
+.pet.quote-active .bubble { visibility: hidden; }
+.hover-quote-window { position: absolute; top: 0; left: 0; width: max-content; padding: 4px; user-select: none; }
+.hover-quote-window .bubble { margin: 0; }
+.pet-panel-page { margin: 0; overflow: hidden; background: transparent; }
+.pet-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  width: max-content;
+  padding: 8px;
+  color: var(--ink);
+  font-family: "Inter", system-ui, sans-serif;
+  user-select: none;
+}
+.pet-panel .petcard, .pet-panel .bubble { margin: 0; }
 @keyframes quoteIn { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }

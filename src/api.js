@@ -91,11 +91,12 @@ function browserApi() {
     petSetOpen: () => {},
     petWander: () => {},
     // in a browser test harness, ask the parent page to resize the frame like Electron would
-    petBubble: () => {},
     petFit: (w, h) => window.parent !== window && window.parent.postMessage({ petFit: [w, h] }, "*"),
+    petPauseWalk: () => {},
     petStopWalk: () => {},
     onWalk: () => () => {},
     onEdge: () => () => {},
+    onPetLayout: () => () => {},
     petDropped: () => {},
     onHover: () => () => {},
     onItemsChanged: (fn) => (listeners.add(fn), () => listeners.delete(fn)),

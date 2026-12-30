@@ -29,10 +29,25 @@ protocol.registerSchemesAsPrivileged([{ scheme: "stash-media", privileges: { sta
 
 let mainWin = null;
 let petWin = null;
+let panelWin = null;
+let panelLayout = null;
+let nextPanelId = 0;
+let quoteWin = null;
+let hoverQuote = null;
+let nextQuoteId = 0;
+let pendingPetBounds = null;
+let pendingPetPosition = null;
+let nextPetPositionId = 0;
+let petDragPosition = null;
+let petWindowShift = { x: 0, y: 0 };
+let dogOffsetX = 0;
 
-function load(win, page) {
-  if (DEV) win.loadURL(`http://localhost:5173/${page}`);
-  else win.loadFile(path.join(__dirname, "..", "dist", page));
+function load(win, page, query = {}) {
+  if (DEV) {
+    const url = new URL(page, "http://localhost:5173/");
+    url.search = new URLSearchParams(query);
+    win.loadURL(url.href);
+  } else win.loadFile(path.join(__dirname, "..", "dist", page), { query });
 }
 
 function broadcast(channel, payload) {
@@ -65,6 +80,11 @@ function createMain() {
 
 function createPet() {
   const { workArea } = screen.getPrimaryDisplay();
+  pendingPetBounds = null;
+  pendingPetPosition = null;
+  petDragPosition = null;
+  petWindowShift = { x: 0, y: 0 };
+  dogOffsetX = 0;
   petWin = new BrowserWindow({
     width: PET.small.w,
     height: PET.small.h,
@@ -80,6 +100,28 @@ function createPet() {
     show: false, // shown once ready, then pinned to every desktop
     webPreferences: { preload: path.join(__dirname, "preload.cjs") },
   });
+  petWin.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url !== "about:blank" || frameName !== "stash-pet-panel") return { action: "deny" };
+    return { action: "allow", overrideBrowserWindowOptions: {
+      width: 1, height: 1, frame: false, transparent: true, resizable: false, alwaysOnTop: true,
+      acceptFirstMouse: true, hasShadow: false, show: false, skipTaskbar: true, fullscreenable: false,
+      webPreferences: { backgroundThrottling: false },
+    } };
+  });
+  petWin.webContents.on("did-create-window", (win) => {
+    panelWin = win;
+    win.on("closed", () => {
+      if (panelWin !== win) return;
+      panelWin = null;
+      panelLayout = null;
+    });
+    win.on("blur", () => setImmediate(() => {
+      if (panelWin !== win || !petIsOpen || !panelLayout?.ready || !win.isVisible() || win.isFocused()) return;
+      if (petWin.isFocused() && cursorOnDog(screen.getCursorScreenPoint(), petBoundsForLayout())) return;
+      petWin.webContents.send("pet:panelBlur");
+    }));
+    pipeErrors(win, "pet panel");
+  });
   petWin.once("ready-to-show", () => {
     pinToAllDesktops();
     petWin.showInactive(); // appear without stealing focus from what you're doing
@@ -93,12 +135,151 @@ function createPet() {
 // it disappears while you watch something full screen and comes back when you leave.
 // macOS only honours this once the window is on screen, so it's applied after showing
 // and then checked every few seconds in case anything resets it.
-function pinToAllDesktops() {
-  if (!petWin || petWin.isDestroyed()) return;
-  petWin.setAlwaysOnTop(true, "floating");
+function pinToAllDesktops(win = petWin) {
+  if (!win || win.isDestroyed()) return;
+  win.setAlwaysOnTop(true, "floating");
   // skipTransformProcessType: don't briefly hide and restore the Dock icon, which can undo the pin
-  petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false, skipTransformProcessType: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false, skipTransformProcessType: true });
 }
+
+// The panel holds the editor and speech bubbles without changing the dog's native surface.
+function panelPlacement(width, height, b = petBoundsForLayout()) {
+  const area = screen.getDisplayMatching(b).workArea;
+  const top = b.y + 16;
+  const bottom = b.y + b.height - 4;
+  const roomAbove = top - area.y;
+  const roomBelow = area.y + area.height - bottom;
+  const maxWidth = Math.min(area.width, 600);
+  const maxHeight = Math.min(area.height, 600, Math.max(roomAbove, roomBelow, 60));
+  width = Math.min(maxWidth, Math.ceil(width));
+  height = Math.min(maxHeight, Math.ceil(height));
+  const x = petEdge === "left" ? b.x : b.x + b.width - width;
+  const y = height <= roomAbove ? top - height : bottom;
+  return { bounds: { ...positionInWorkArea(x, y, width, height, area), width, height }, maxWidth, maxHeight };
+}
+
+function hidePetPanel() {
+  panelLayout = null;
+  if (panelWin?.isVisible()) panelWin.hide();
+}
+
+function followPetWithPanel() {
+  if (!panelLayout || !panelWin?.isVisible()) return;
+  const { width, height } = panelWin.getBounds();
+  const next = panelPlacement(width, height).bounds;
+  panelWin.setPosition(next.x, next.y);
+}
+
+ipcMain.on("pet:panelHide", (e) => {
+  if (e.sender === petWin?.webContents) hidePetPanel();
+});
+
+ipcMain.on("pet:panelFit", (e, width, height, capture) => {
+  if (e.sender !== petWin?.webContents || !panelWin || !petWin.isVisible()) return;
+  if (![width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+  capture = !!capture;
+  const next = panelPlacement(width, height);
+  if (panelLayout?.capture !== capture && panelWin.isVisible()) panelWin.hide();
+  if (!panelLayout || panelLayout.capture !== capture || !sameBounds(panelLayout.bounds, next.bounds)) {
+    const ready = panelLayout?.capture === capture && panelLayout.ready;
+    panelLayout = { id: ++nextPanelId, capture, ready, ...next };
+  }
+  if (!sameBounds(panelWin.getBounds(), next.bounds)) panelWin.setBounds(next.bounds);
+  // A hidden native surface can defer its viewport update. Show it transparent and
+  // noninteractive until the renderer has fit the card or bubble into that viewport.
+  if (!panelWin.isVisible()) {
+    panelLayout.ready = false;
+    panelWin.setFocusable(false);
+    panelWin.setIgnoreMouseEvents(true);
+    panelWin.showInactive();
+    pinToAllDesktops(panelWin);
+  }
+  petWin.webContents.send("pet:panelLayout", { ...panelLayout, maxWidth: next.maxWidth, maxHeight: next.maxHeight });
+});
+
+ipcMain.on("pet:panelReady", (e, id) => {
+  if (e.sender !== petWin?.webContents || id !== panelLayout?.id || !panelWin || !petWin.isVisible()) return;
+  if (panelLayout.ready) return;
+  if (panelLayout.capture && !petWin.isFocused() && !panelWin.isFocused()) {
+    // Focus moved elsewhere while the capture panel was opening.
+    hidePetPanel();
+    petWin.webContents.send("pet:panelBlur", { opening: true });
+    return;
+  }
+  panelLayout.ready = true;
+  panelWin.setIgnoreMouseEvents(false);
+  panelWin.setFocusable(panelLayout.capture);
+  if (panelLayout.capture) panelWin.focus();
+});
+
+// Hover quotes have their own surface so the dog's window never moves or resizes to display one.
+function createQuoteWindow() {
+  quoteWin = new BrowserWindow({
+    width: 1,
+    height: 1,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    focusable: false,
+    acceptFirstMouse: true,
+    skipTaskbar: true,
+    fullscreenable: false,
+    show: false,
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), backgroundThrottling: false },
+  });
+  quoteWin.once("closed", () => { quoteWin = null; });
+  pipeErrors(quoteWin, "hover quote");
+  load(quoteWin, "pet.html", { hoverQuote: "1" });
+}
+
+function hideHoverQuote() {
+  if (!hoverQuote) return;
+  hoverQuote = null;
+  if (quoteWin && !quoteWin.isDestroyed()) {
+    quoteWin.hide();
+    quoteWin.webContents.send("quote:content", null);
+  }
+}
+
+ipcMain.on("pet:showQuote", (e, quote) => {
+  if (e.sender !== petWin?.webContents) return;
+  if (!quote || !petHover || petIsOpen || !petWin.isVisible()) return hideHoverQuote();
+  hoverQuote = { id: ++nextQuoteId, quote };
+  if (quoteWin) quoteWin.webContents.send("quote:content", hoverQuote);
+  else createQuoteWindow();
+});
+
+ipcMain.handle("quote:initial", (e) => e.sender === quoteWin?.webContents ? hoverQuote : null);
+ipcMain.on("quote:fit", (e, id, width, height) => {
+  if (e.sender !== quoteWin?.webContents || id !== hoverQuote?.id || !petWin?.isVisible()) return;
+  if (![width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+  const b = petBoundsForLayout();
+  const area = screen.getDisplayMatching(b).workArea;
+  width = Math.min(area.width, Math.ceil(width));
+  height = Math.min(area.height, Math.ceil(height));
+  const preferredX = petEdge === "left" ? b.x : b.x + b.width - width - 22;
+  const above = b.y + 18 - height;
+  const below = b.y + b.height - 4;
+  const preferredY = above >= area.y || below + height > area.y + area.height ? above : below;
+  const x = Math.max(area.x, Math.min(preferredX, area.x + area.width - width));
+  const y = Math.max(area.y, Math.min(preferredY, area.y + area.height - height));
+  const bounds = { x, y, width, height };
+  hoverQuote.bounds = bounds;
+  if (!sameBounds(quoteWin.getBounds(), bounds)) quoteWin.setBounds(bounds);
+  quoteWin.webContents.send("pet:layout", { id, width, height });
+});
+
+ipcMain.on("quote:display", (e, id, width, height) => {
+  if (e.sender !== quoteWin?.webContents || id !== hoverQuote?.id || !petWin?.isVisible()) return;
+  const bounds = hoverQuote.bounds;
+  if (!bounds || bounds.width !== width || bounds.height !== height || !sameBounds(quoteWin.getBounds(), bounds)) return;
+  if (!quoteWin.isVisible()) {
+    quoteWin.showInactive();
+    pinToAllDesktops(quoteWin);
+  }
+});
 // ---- hide while a video plays --------------------------------------------------
 // Apps playing video ask macOS to keep the display awake (Dia/Chrome: "Video Wake Lock",
 // Safari: "WebKit Media Playback", QuickTime, IINA, VLC, TV…). Music and podcasts don't.
@@ -149,6 +330,8 @@ function watchForVideo() {
     if (on && !hiddenForVideo) {
       hiddenForVideo = true;
       stopWalk();
+      hideHoverQuote();
+      hidePetPanel();
       petWin.hide();
       if (process.env.STASH_DEBUG) console.log(`[stash] video playing in ${on}: dog hidden`);
     } else if (!on && hiddenForVideo) {
@@ -441,12 +624,20 @@ ipcMain.handle("app:openFile", (_e, p) => path.dirname(path.resolve(p)) === stor
 // ---- the dog wanders along whatever height you left it at --------------------
 let walkTimer = null;
 let petIsOpen = false;
+let restartWalk = null;
+let resumeAfterCard = false;
 
-function stopWalk() {
+function pauseWalk() {
   if (!walkTimer) return;
   clearInterval(walkTimer);
   walkTimer = null;
   if (petWin && !petWin.isDestroyed()) petWin.webContents.send("pet:walk", { walking: false });
+}
+
+function stopWalk() {
+  pauseWalk();
+  restartWalk = null;
+  resumeAfterCard = false;
 }
 
 const BOTTOM_GAP = 8; // how far above the Dock / screen edge the dog walks
@@ -456,8 +647,48 @@ const RUN_SPEED = 3.4; // px per frame (~200px a second): zoomies
 const bottomYFor = (b, area) => area.y + area.height - b.height - BOTTOM_GAP;
 const leftXFor = (b, area) => area.x + WALL_GAP;
 const rightXFor = (b, area) => area.x + area.width - b.width - WALL_GAP;
-let lastCarried = 0; // when you last dragged the dog somewhere
-const STAY_PUT_MS = 2 * 60 * 1000; // a spot you chose is respected for this long
+
+function sameBounds(a, b) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function petBoundsForLayout() {
+  const actual = petWin.getBounds();
+  if (pendingPetBounds && sameBounds(actual, pendingPetBounds)) pendingPetBounds = null;
+  return pendingPetBounds ?? actual;
+}
+
+function positionInWorkArea(x, y, width, height, area) {
+  return {
+    x: Math.max(area.x, Math.min(x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(y, area.y + area.height - height)),
+  };
+}
+
+function positionWhileCarrying(x, y, width, height, area) {
+  // Keep the same edge spacing while carrying as when the dog settles.
+  const sideInset = Math.min(WALL_GAP, Math.max(0, Math.floor((area.width - width) / 2)));
+  const bottomInset = Math.min(BOTTOM_GAP, Math.max(0, area.height - height));
+  return positionInWorkArea(x, y, width, height, {
+    x: area.x + sideInset,
+    y: area.y,
+    width: area.width - 2 * sideInset,
+    height: area.height - bottomInset,
+  });
+}
+
+function positionPet(x, y, area) {
+  const b = petWin.getBounds();
+  const next = positionInWorkArea(x, y, b.width, b.height, area);
+  const pending = pendingPetPosition;
+  if (pending) {
+    pending.bounds = { ...pending.bounds, ...next };
+    pendingPetBounds = pending.bounds;
+  } else pendingPetBounds = null;
+  const safe = pending ? positionInWorkArea(next.x, next.y, pending.surfaceWidth, pending.surfaceHeight, area) : next;
+  if (b.x !== safe.x || b.y !== safe.y) petWin.setPosition(safe.x, safe.y);
+  followPetWithPanel();
+}
 
 // Which surface the dog is on: the bottom edge, the left or right wall, or "free"
 // (somewhere you dropped it). The dog's page turns the drawing to match.
@@ -532,11 +763,11 @@ function planRoute(b, area) {
 }
 
 function wander() {
-  if (!petWin || walkTimer || petIsOpen || hiddenForVideo) return;
-  const b = petWin.getBounds();
+  if (!petWin || petWin.isDestroyed() || walkTimer || petDragPosition || petIsOpen || hiddenForVideo || petHover) return;
+  const b = petBoundsForLayout();
+  if (cursorOnDog(screen.getCursorScreenPoint(), b)) return;
   const area = screen.getDisplayMatching(b).workArea;
   const edge = edgeAt(b, area);
-  if (edge === "free" && Date.now() - lastCarried < STAY_PUT_MS) return; // you put it there; leave it a while
   if (area.width < 300) return;
   const legs = planRoute(b, area);
   if (process.env.STASH_DEBUG) console.log(`[stash] dog ${legs.some((l) => l.run) ? "RUNS" : "walks"} from ${edge} (${b.x},${b.y}): ${legs.map((l) => (l.fall ? "hop down" : `${l.edge} ${l.axis}→${Math.round(l.to) || l.to}`)).join(", ")}`);
@@ -545,7 +776,7 @@ function wander() {
   let fall = 2;
   let started = Date.now();
   let announced = -1;
-  walkTimer = setInterval(() => {
+  function stepWalk() {
     if (!petWin || petWin.isDestroyed()) return stopWalk();
     const leg = legs[i];
     if (!leg) return stopWalk();
@@ -556,7 +787,7 @@ function wander() {
       // a little hop down to the bottom edge, speeding up as it drops
       if (nb.y < floor - 1) {
         fall = Math.min(fall * 1.18, 28);
-        return petWin.setPosition(nb.x, Math.round(Math.min(floor, nb.y + fall)));
+        return positionPet(nb.x, Math.round(Math.min(floor, nb.y + fall)), a);
       }
       i++;
       pos = null;
@@ -585,52 +816,79 @@ function wander() {
     const step = Math.sign(d) * Math.min(speed, Math.abs(d)); // sub-pixel steps, so slow still looks smooth
     if (leg.axis === "x") {
       pos.x += step;
-      petWin.setPosition(Math.round(pos.x), floor);
+      positionPet(Math.round(pos.x), floor, a);
     } else {
       pos.y += step;
       const x = leg.edge === "left" ? leftXFor(nb, a) : rightXFor(nb, a); // stuck to its wall
-      petWin.setPosition(x, Math.round(pos.y));
+      positionPet(x, Math.round(pos.y), a);
     }
-  }, 16);
+  }
+  restartWalk = () => {
+    pos = null;
+    announced = -1;
+    walkTimer = setInterval(stepWalk, 16);
+  };
+  restartWalk();
 }
 
-// When you put the dog down near a wall or the bottom, it settles onto it.
+// When you put the dog down near an edge or a bottom corner, it settles there.
 ipcMain.on("pet:dropped", () => {
   if (!petWin) return;
+  petDragPosition = null;
   const b = petWin.getBounds();
   const area = screen.getDisplayMatching(b).workArea;
-  const edge = edgeAt(b, area, 60);
-  if (edge === "left") petWin.setPosition(leftXFor(b, area), b.y);
-  else if (edge === "right") petWin.setPosition(rightXFor(b, area), b.y);
-  else if (edge === "bottom") petWin.setPosition(b.x, bottomYFor(b, area));
-  setEdge(edge === "free" ? "free" : edge);
+  const snapDistance = 60;
+  const edge = edgeAt(b, area, snapDistance);
+  if (edge === "left") positionPet(leftXFor(b, area), b.y, area);
+  else if (edge === "right") positionPet(rightXFor(b, area), b.y, area);
+  else if (edge === "bottom") {
+    const left = leftXFor(b, area);
+    const right = rightXFor(b, area);
+    const corner = Math.abs(b.x - left) <= Math.abs(b.x - right) ? left : right;
+    const x = Math.abs(b.x - corner) <= snapDistance ? corner : b.x;
+    positionPet(x, bottomYFor(b, area), area);
+  }
+  setEdge(edge);
 });
 
 // Hover is decided here from the real cursor position. Mouse enter/leave events are
 // unreliable on a window that resizes itself (macOS reports a false "leave" on every resize).
 let petHover = false;
-let petBubble = null; // where the speech bubble is inside the dog's window, if showing
-ipcMain.on("pet:bubble", (_e, r) => (petBubble = r));
-const DOG_ZONE = { w: 156, h: 124 }; // the dog's stage sits in the window's bottom-right corner
-const WALL_ZONE = { w: 124, h: 160 }; // turned sideways on a wall
-setInterval(() => {
-  if (!petWin || petWin.isDestroyed()) return;
-  const p = screen.getCursorScreenPoint();
-  const b = petWin.getBounds();
+function cursorOnDog(p, b) {
   const size = store.getSettings().dogSize ?? 140; // the zone grows and shrinks with the dog
   const flat = { w: Math.round(size + 16), h: Math.round(size * 0.77 + 16) };
   const z = petEdge === "left" || petEdge === "right" ? { w: flat.h, h: flat.w + 4 } : flat;
-  const zx = petEdge === "left" ? b.x : b.x + b.width - z.w; // on the left wall the dog sits at the window's left
-  const onDog = p.x >= zx && p.x <= zx + z.w && p.y >= b.y + b.height - z.h && p.y <= b.y + b.height;
+  const zx = (petEdge === "left" ? b.x : b.x + b.width - z.w) + dogOffsetX;
+  return p.x >= zx && p.x <= zx + z.w && p.y >= b.y + b.height - z.h && p.y <= b.y + b.height;
+}
+
+setInterval(() => {
+  if (!petWin || petWin.isDestroyed()) return;
+  const p = screen.getCursorScreenPoint();
+  const b = petBoundsForLayout();
+  const visible = petWin.isVisible();
+  const onDog = visible && cursorOnDog(p, b);
+  // Let the renderer settle out of its walking state before it handles the hover.
+  if (onDog) pauseWalk();
   // once you're hovering, moving up onto the bubble itself (a pin you might click) keeps
   // it open; the rest of the window doesn't, so moving away closes it straight away
-  const r = petBubble;
-  const onBubble = !!r && p.x >= b.x + r.x - 6 && p.x <= b.x + r.x + r.w + 6 && p.y >= b.y + r.y - 6 && p.y <= b.y + r.y + r.h + 24; // +24 bridges the gap down to the dog
-  const inside = onDog || (petHover && onBubble);
+  const r = panelLayout?.ready && panelWin?.isVisible() && panelWin.getBounds();
+  const onBubble = !!r && p.x >= r.x - 6 && p.x <= r.x + r.width + 6 && p.y >= r.y - 24 && p.y <= r.y + r.height + 24;
+  const q = quoteWin?.isVisible() && quoteWin.getBounds();
+  const onQuote = !!q && p.x >= q.x - 6 && p.x <= q.x + q.width + 6 && p.y >= q.y - 24 && p.y <= q.y + q.height + 24;
+  const inside = onDog || (visible && petHover && (onQuote || (!hoverQuote && onBubble)));
   if (inside !== petHover) {
     petHover = inside;
+    if (!inside) hideHoverQuote();
+    else if (!quoteWin && !petIsOpen) createQuoteWindow();
     petWin.webContents.send("pet:hover", inside);
     if (process.env.STASH_DEBUG) console.log(`[stash] ${process.uptime().toFixed(1)}s hover ${inside}`);
+  }
+  if (!inside && !petIsOpen && !panelLayout?.capture && !pendingPetBounds && !walkTimer && restartWalk) {
+    if (resumeAfterCard && !hiddenForVideo && store.getSettings().petWanders !== false) {
+      resumeAfterCard = false;
+      restartWalk?.();
+    } else stopWalk();
   }
 }, 50); // ~20 checks a second, so hover starts and ends without a noticeable delay
 
@@ -673,35 +931,89 @@ async function peek() {
 ipcMain.handle("pet:peek", () => peek());
 
 ipcMain.on("pet:wander", wander);
+ipcMain.on("pet:pauseWalk", pauseWalk);
 ipcMain.on("pet:stopWalk", stopWalk);
 
-ipcMain.on("pet:moveBy", (_e, dx, dy) => {
-  if (!petWin) return;
+ipcMain.on("pet:moveBy", (e, dx, dy) => {
+  if (e.sender !== petWin?.webContents || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  const b = petWin.getBounds();
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const width = pendingPetPosition?.surfaceWidth ?? b.width;
+  const height = pendingPetPosition?.surfaceHeight ?? b.height;
+  if (workArea.width < width || workArea.height < height) return;
+  const x = Math.round(b.x + dx);
+  const y = Math.round(b.y + dy);
+  petDragPosition = { x, y, workArea };
+  petWindowShift = { x: 0, y: 0 };
   stopWalk();
-  lastCarried = Date.now();
+  hideHoverQuote();
   setEdge("free"); // held in the air while you carry it
-  const [x, y] = petWin.getPosition();
-  petWin.setPosition(Math.round(x + dx), Math.round(y + dy));
+  const next = positionWhileCarrying(x, y, b.width, b.height, workArea);
+  positionPet(next.x, next.y, workArea);
 });
-ipcMain.on("pet:setOpen", (_e, open) => {
+ipcMain.on("pet:setOpen", (_e, open, resume) => {
   if (!petWin) return;
   petIsOpen = open;
-  if (open) stopWalk();
-  if (open) petWin.focus();
+  if (open) {
+    hideHoverQuote();
+    resumeAfterCard = false;
+    pauseWalk();
+    if (panelLayout?.capture && panelLayout.ready && panelWin?.isVisible()) panelWin.focus();
+  } else if (resume && restartWalk) resumeAfterCard = true;
+  else stopWalk();
 });
 
-// The window is exactly as big as what's showing (dog, bubble, card), so it never
-// blocks clicks on the apps behind it. It grows up-and-left so the dog stays put.
-ipcMain.on("pet:fit", (_e, w, h) => {
-  if (!petWin) return;
-  w = Math.max(60, Math.min(600, Math.ceil(w)));
-  h = Math.max(60, Math.min(600, Math.ceil(h)));
-  const b = petWin.getBounds();
-  if (b.width === w && b.height === h) return;
+// Fit the card or bubble inside the display while retaining the dog's resting anchor.
+ipcMain.on("pet:fit", (_e, contentWidth, contentHeight, dogWidthWithPadding) => {
+  if (!petWin || ![contentWidth, contentHeight, dogWidthWithPadding].every(Number.isFinite)) return;
+  const b = petBoundsForLayout();
+  const area = petDragPosition?.workArea ?? screen.getDisplayMatching(b).workArea;
+  const w = Math.min(area.width, Math.max(60, Math.min(600, Math.ceil(contentWidth))));
+  const h = Math.min(area.height, Math.max(60, Math.min(600, Math.ceil(contentHeight))));
+  const onLeft = petEdge === "left";
+  // Undo the previous clamp before resizing so closing the card restores the spot.
+  const preferredX = petDragPosition?.x ?? b.x - petWindowShift.x + (onLeft ? 0 : b.width - w);
+  const preferredY = petDragPosition?.y ?? b.y - petWindowShift.y + b.height - h;
+  const { x, y } = petDragPosition
+    ? positionWhileCarrying(preferredX, preferredY, w, h, area)
+    : positionInWorkArea(preferredX, preferredY, w, h, area);
+  petWindowShift = petDragPosition ? { x: 0, y: 0 } : { x: x - preferredX, y: y - preferredY };
+  const next = { x, y, width: w, height: h };
+
+  // The card can move sideways without moving the dog along with it.
+  const room = Math.max(0, w - dogWidthWithPadding);
+  dogOffsetX = onLeft
+    ? Math.min(room, Math.max(0, -petWindowShift.x))
+    : Math.max(-room, Math.min(0, -petWindowShift.x));
+  if (sameBounds(b, next)) {
+    petWin.webContents.send("pet:layout", { width: w, height: h, dogOffsetX, positionId: pendingPetPosition?.id });
+    return;
+  }
+  const actual = petWin.getBounds();
+  const surfaceWidth = Math.max(w, actual.width, pendingPetPosition?.surfaceWidth ?? 0);
+  const surfaceHeight = Math.max(h, actual.height, pendingPetPosition?.surfaceHeight ?? 0);
+  // macOS can move the old rendered surface before it paints the new size.
+  const safe = positionInWorkArea(x, y, surfaceWidth, surfaceHeight, area);
+  pendingPetPosition = surfaceWidth > w || surfaceHeight > h
+    ? { id: ++nextPetPositionId, bounds: next, surfaceWidth, surfaceHeight }
+    : null;
+  pendingPetBounds = next;
+  petWin.webContents.send("pet:layout", { width: w, height: h, dogOffsetX, positionId: pendingPetPosition?.id });
   if (process.env.STASH_DEBUG) console.log(`[stash] ${(process.uptime()).toFixed(1)}s dog window ${b.width}x${b.height} -> ${w}x${h}`);
-  // keep the dog where it is: grow away from its wall (rightwards on the left wall)
-  const x = petEdge === "left" ? b.x : b.x + b.width - w;
-  petWin.setBounds({ x, y: b.y + b.height - h, width: w, height: h });
+  petWin.setBounds({ ...next, ...safe });
+  if (sameBounds(petWin.getBounds(), next)) pendingPetBounds = null;
+  followPetWithPanel();
+});
+
+ipcMain.on("pet:positionReady", (e, id) => {
+  const pending = pendingPetPosition;
+  if (e.sender !== petWin?.webContents || !pending || pending.id !== id) return;
+  const actual = petWin.getBounds();
+  const { x, y, width, height } = pending.bounds;
+  if (actual.width !== width || actual.height !== height) return;
+  pendingPetPosition = null;
+  if (actual.x !== x || actual.y !== y) petWin.setPosition(x, y);
+  followPetWithPanel();
 });
 
 async function quickCapture() {
