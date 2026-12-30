@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { createPortal, flushSync } from "react-dom";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { api, mediaUrl } from "./api.js";
+import { readCaptureDraft, writeCaptureDraft } from "./capture-draft.js";
 import Dog, { stageHeight } from "./Dog.jsx";
 import { useStash, useNow, captureFromDataTransfer, attachmentsFromDataTransfer, filesToAttachments, saveAttachment } from "./useStash.js";
 import { adjustedEstimate, fmtDuration, hasTime, isOpenTask, minutesLeftToday, dogPhase } from "./time.js";
@@ -185,10 +186,13 @@ function usePetPanel(show, textarea) {
 
   useLayoutEffect(() => {
     if (!show || (panelWindow.current && !panelWindow.current.closed)) return;
-    const child = window.open("about:blank", "stash-pet-panel");
+    // An empty URL reuses the child without navigating it during a renderer reload.
+    const child = window.open("", "stash-pet-panel");
     if (!child) return;
     panelWindow.current = child;
     const doc = child.document;
+    doc.head.replaceChildren();
+    doc.body.replaceChildren();
     doc.title = "Stash capture";
     doc.body.classList.add("pet-panel-page");
     const base = doc.createElement("base");
@@ -226,12 +230,26 @@ function usePetPanel(show, textarea) {
     let fit;
     let frame;
     let measureFrame;
+    let focusFrame;
+    let editorNeedsFocus = false;
+    const focusEditor = () => {
+      if (!editorNeedsFocus) return;
+      cancelAnimationFrame(focusFrame);
+      focusFrame = requestAnimationFrame(() => {
+        if (!panel.document.hasFocus() || !textarea.current) return;
+        editorNeedsFocus = false;
+        textarea.current.focus({ preventScroll: true });
+      });
+    };
     const reveal = () => {
       if (!fit || fit.bounds.width !== panel.innerWidth || fit.bounds.height !== panel.innerHeight) return;
       if (el.offsetWidth > panel.innerWidth || el.offsetHeight > panel.innerHeight) return;
       for (const part of el.querySelectorAll(".petcard:not([data-fitted]), .bubble:not([data-fitted])")) {
         part.dataset.fitted = "";
-        if (part.classList.contains("petcard")) textarea.current?.focus({ preventScroll: true });
+        if (part.classList.contains("petcard")) {
+          editorNeedsFocus = true;
+          focusEditor();
+        }
       }
       cancelAnimationFrame(frame);
       const id = fit.id;
@@ -254,13 +272,16 @@ function usePetPanel(show, textarea) {
     sizes.observe(el);
     children.observe(el, { childList: true });
     panel.addEventListener("resize", reveal);
+    panel.addEventListener("focus", focusEditor);
     return () => {
       unsubscribe();
       sizes.disconnect();
       children.disconnect();
       cancelAnimationFrame(measureFrame);
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(focusFrame);
       panel.removeEventListener("resize", reveal);
+      panel.removeEventListener("focus", focusEditor);
     };
   }, [show, panel, textarea]);
 
@@ -268,12 +289,12 @@ function usePetPanel(show, textarea) {
 }
 
 
-function Pet() {
+function Pet({ initialDraft }) {
   const { items, settings } = useStash();
   const now = useNow(15000);
   const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
-  const [atts, setAtts] = useState([]); // images, PDFs and files waiting to be saved with the note
+  const [text, setText] = useState(initialDraft?.text ?? "");
+  const [atts, setAtts] = useState(initialDraft?.atts ?? []); // images, PDFs and files waiting to be saved with the note
   const [mood, setMood] = useState(null); // a short reaction pose
   const [hover, setHover] = useState(false);
   const [petting, setPetting] = useState(false); // hovered long enough to count as a pat
@@ -434,23 +455,16 @@ function Pet() {
   // which surface the dog is on when resting: the bottom, a side wall, or wherever you put it
   const [edge, setEdge] = useState("bottom");
   useEffect(() => api.onEdge((e) => setEdge(e || "bottom")), []);
-  useEffect(
-    () =>
-      api.onQuickCapture((clip) => {
-        openCard();
-        if (clip?.kind === "image") {
-          setAtts([{ id: "clip", kind: "image", name: "clipboard image", preview: clip.dataUrl, dataUrl: clip.dataUrl }]);
-          setText("");
-        } else if (clip?.kind === "file") {
-          setAtts([{ id: "clip", kind: "file", name: clip.name, path: clip.path }]);
-          setText("");
-        } else {
-          setAtts([]);
-          setText(clip?.text || "");
-        }
-      }),
-    []
-  );
+  const quickCapture = useEffectEvent((clip) => {
+    openCard();
+    if (text || atts.length) return;
+    if (clip?.kind === "image") {
+      setAtts([{ id: "clip", kind: "image", name: "clipboard image", preview: clip.dataUrl, dataUrl: clip.dataUrl }]);
+    } else if (clip?.kind === "file") {
+      setAtts([{ id: "clip", kind: "file", name: clip.name, path: clip.path }]);
+    } else setText(clip?.text || "");
+  });
+  useEffect(() => api.onQuickCapture(quickCapture), []);
 
   const openCard = () => {
     if (cardExit.current) {
@@ -476,7 +490,6 @@ function Pet() {
     const finish = () => {
       cardExit.current = null;
       setOpen(false);
-      setAtts([]);
       api.petSetOpen(false, resume);
       onClosed?.();
     };
@@ -491,19 +504,23 @@ function Pet() {
   useEffect(() => () => cardExit.current?.cancel(), []);
 
   useEffect(() => {
-    if (!open || text.trim() || atts.length) return;
-    const closeEmptyCard = () => {
+    if (!open) writeCaptureDraft(text, atts).catch((error) => console.error("Capture draft:", error));
+  }, [open, text, atts]);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOnBlur = () => {
       if (!pickingFile.current && !pendingAttachments.current && !drag.current?.moved) close({ resume: true });
     };
-    if (api.isElectron) return api.onPanelBlur(closeEmptyCard);
-    window.addEventListener("blur", closeEmptyCard);
-    return () => window.removeEventListener("blur", closeEmptyCard);
-  }, [open, text, atts.length, close]);
+    if (api.isElectron) return api.onPanelBlur(closeOnBlur);
+    window.addEventListener("blur", closeOnBlur);
+    return () => window.removeEventListener("blur", closeOnBlur);
+  }, [open, close]);
 
   // Closed without saving: a little goodbye (most of the time), and a promise to keep
   // anything you typed (always). Saving has its own reaction, so it doesn't use this.
   const dismiss = () => {
-    const hadDraft = !!text.trim();
+    const hadDraft = !!text.trim() || atts.length > 0;
     close({ onClosed: () => {
       if (!hadDraft && Math.random() > 0.7) return;
       setFidget("hop");
@@ -534,6 +551,7 @@ function Pet() {
     else return dismiss(); // Enter on an empty card just closes it
     const n = Math.max(1, atts.length);
     setText("");
+    setAtts([]);
     close({ animate: false });
     savedNod(n);
   };
@@ -1007,4 +1025,7 @@ function Pet() {
 }
 
 const hoverQuoteWindow = api.isElectron && new URLSearchParams(window.location.search).has("hoverQuote");
-createRoot(document.getElementById("root")).render(hoverQuoteWindow ? <HoverQuote /> : <Pet />);
+const root = createRoot(document.getElementById("root"));
+if (hoverQuoteWindow) root.render(<HoverQuote />);
+else readCaptureDraft().catch((error) => console.error("Capture draft:", error))
+  .then((initialDraft) => root.render(<Pet initialDraft={initialDraft} />));
