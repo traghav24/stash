@@ -34,6 +34,7 @@
    .dog      = the pose's own loop (breathing, bouncing, wagging) */
 .dogwrap {
   position: relative;
+  flex: none;
   cursor: grab;
   filter: drop-shadow(0 4px 8px rgba(43, 42, 51, 0.18));
   transform-origin: bottom center;
@@ -117,6 +118,7 @@
 }
 
 .bubble {
+  flex: none;
   background: var(--paper);
   border: 2px solid var(--ink);
   border-radius: 14px 14px 4px 14px;
@@ -135,7 +137,13 @@
 }
 @keyframes bubble { 0% { transform: scale(.6); opacity: 0 } 100% { transform: scale(1); opacity: 1 } }
 .petcard {
+  display: flex;
+  flex-direction: column;
   width: 300px;
+  max-width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  visibility: hidden;
   background: var(--paper);
   border: 2px solid var(--ink);
   border-radius: 16px;
@@ -156,14 +164,14 @@
   color: var(--ink);
   outline: none;
 }
-.atts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 132px; overflow-y: auto; }
+.atts { display: flex; flex: none; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 132px; overflow-y: auto; }
 .att { position: relative; border: 2px solid var(--ink); border-radius: 10px; background: #fff; overflow: hidden; animation: bubble .3s cubic-bezier(.3, 1.6, .5, 1); }
 .att-image img { display: block; height: 58px; max-width: 120px; object-fit: cover; }
 .att-file { display: flex; align-items: center; gap: 6px; padding: 6px 22px 6px 6px; max-width: 200px; }
 .fileglyph { flex: none; font: 700 9px/1 "Inter", sans-serif; background: #fde3c4; border-radius: 6px; padding: 8px 5px; letter-spacing: .02em; }
 .att-file .filename { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attx { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: var(--ink); color: var(--paper); font-size: 12px; line-height: 18px; padding: 0; cursor: pointer; }
-.petrow { display: flex; gap: 12px; align-items: center; font-size: 12px; }
+.petrow { display: flex; flex: none; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 12px; }
 .petrow .hint { margin-left: auto; }
 .petrow .link { background: none; border: none; padding: 0; color: var(--ink); text-decoration: underline; cursor: pointer; font: inherit; }
 .hint { opacity: 0.55; }

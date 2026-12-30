@@ -69,6 +69,7 @@ function Pet() {
   const drag = useRef(null);
   const [lastPlaced, setLastPlaced] = useState(0);
   const ta = useRef(null);
+  const card = useRef(null);
   const picker = useRef(null);
   const pickingFile = useRef(false);
   const pendingAttachments = useRef(0);
@@ -98,6 +99,28 @@ function Pet() {
     addEventListener("resize", reportBubble); // the window has moved around the bubble
     return () => (ro.disconnect(), removeEventListener("resize", reportBubble));
   }, []);
+
+  // The renderer lays out the card before the native window has room to show it.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const el = card.current;
+    const showWhenFit = () => {
+      const r = el.getBoundingClientRect();
+      if (r.left < 0 || r.top < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight) return;
+      cleanup();
+      el.style.visibility = "visible";
+      if (document.hasFocus()) ta.current?.focus({ preventScroll: true });
+    };
+    const observer = new ResizeObserver(showWhenFit);
+    const cleanup = () => {
+      observer.disconnect();
+      window.removeEventListener("resize", showWhenFit);
+    };
+    observer.observe(el);
+    window.addEventListener("resize", showWhenFit);
+    showWhenFit();
+    return cleanup;
+  }, [open]);
 
   // The text box grows with what you type (CSS caps it, then it scrolls).
   useLayoutEffect(() => {
@@ -498,6 +521,10 @@ function Pet() {
   const facing = mirror ? -1 : 1;
   const DOG_W = settings.dogSize ?? 140; // Settings ▸ The dog ▸ Size
   const DOG_H = stageHeight(DOG_W);
+  const cardWindowLimits = open ? {
+    maxWidth: Math.min(600, window.screen.availWidth),
+    maxHeight: Math.min(600, window.screen.availHeight),
+  } : undefined;
 
   return (
     <div
@@ -546,9 +573,9 @@ function Pet() {
         else setTouch(null);
       }}
     >
-      <div className="petinner" ref={inner}>
+      <div className="petinner" ref={inner} style={cardWindowLimits}>
       {open && (
-        <div className="petcard">
+        <div className="petcard" ref={card}>
           {atts.length > 0 && (
             <div className="atts">
               {atts.map((a) => (
@@ -568,7 +595,6 @@ function Pet() {
           )}
           <textarea
             ref={ta}
-            autoFocus
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={atts.length ? "add a note (optional)…" : "dump anything… paste an image, link or PDF"}

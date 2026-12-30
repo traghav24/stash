@@ -733,10 +733,10 @@ ipcMain.on("pet:setOpen", (_e, open, resume) => {
 ipcMain.on("pet:fit", (_e, w, h, dogWidthWithPadding, hasCard) => {
   if (!petWin || ![w, h, dogWidthWithPadding].every(Number.isFinite)) return;
   petFitsOpenCard = hasCard;
-  w = Math.max(60, Math.min(600, Math.ceil(w)));
-  h = Math.max(60, Math.min(600, Math.ceil(h)));
   const b = petWin.getBounds();
   const area = screen.getDisplayMatching(b).workArea;
+  w = Math.min(area.width, Math.max(60, Math.min(600, Math.ceil(w))));
+  h = Math.min(area.height, Math.max(60, Math.min(600, Math.ceil(h))));
   const onLeft = petEdge === "left";
   // Undo the previous clamp before resizing so closing the card restores the spot.
   const preferredX = b.x - petWindowShift.x + (onLeft ? 0 : b.width - w);
