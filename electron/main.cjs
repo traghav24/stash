@@ -456,8 +456,6 @@ const RUN_SPEED = 3.4; // px per frame (~200px a second): zoomies
 const bottomYFor = (b, area) => area.y + area.height - b.height - BOTTOM_GAP;
 const leftXFor = (b, area) => area.x + WALL_GAP;
 const rightXFor = (b, area) => area.x + area.width - b.width - WALL_GAP;
-let lastCarried = 0; // when you last dragged the dog somewhere
-const STAY_PUT_MS = 2 * 60 * 1000; // a spot you chose is respected for this long
 
 // Which surface the dog is on: the bottom edge, the left or right wall, or "free"
 // (somewhere you dropped it). The dog's page turns the drawing to match.
@@ -537,7 +535,6 @@ function wander() {
   if (cursorOnDog(screen.getCursorScreenPoint(), b)) return;
   const area = screen.getDisplayMatching(b).workArea;
   const edge = edgeAt(b, area);
-  if (edge === "free" && Date.now() - lastCarried < STAY_PUT_MS) return; // you put it there; leave it a while
   if (area.width < 300) return;
   const legs = planRoute(b, area);
   if (process.env.STASH_DEBUG) console.log(`[stash] dog ${legs.some((l) => l.run) ? "RUNS" : "walks"} from ${edge} (${b.x},${b.y}): ${legs.map((l) => (l.fall ? "hop down" : `${l.edge} ${l.axis}→${Math.round(l.to) || l.to}`)).join(", ")}`);
@@ -595,16 +592,23 @@ function wander() {
   }, 16);
 }
 
-// When you put the dog down near a wall or the bottom, it settles onto it.
+// When you put the dog down near an edge or a bottom corner, it settles there.
 ipcMain.on("pet:dropped", () => {
   if (!petWin) return;
   const b = petWin.getBounds();
   const area = screen.getDisplayMatching(b).workArea;
-  const edge = edgeAt(b, area, 60);
+  const snapDistance = 60;
+  const edge = edgeAt(b, area, snapDistance);
   if (edge === "left") petWin.setPosition(leftXFor(b, area), b.y);
   else if (edge === "right") petWin.setPosition(rightXFor(b, area), b.y);
-  else if (edge === "bottom") petWin.setPosition(b.x, bottomYFor(b, area));
-  setEdge(edge === "free" ? "free" : edge);
+  else if (edge === "bottom") {
+    const left = leftXFor(b, area);
+    const right = rightXFor(b, area);
+    const corner = Math.abs(b.x - left) <= Math.abs(b.x - right) ? left : right;
+    const x = Math.abs(b.x - corner) <= snapDistance ? corner : b.x;
+    petWin.setPosition(x, bottomYFor(b, area));
+  }
+  setEdge(edge);
 });
 
 // Hover is decided here from the real cursor position. Mouse enter/leave events are
@@ -683,7 +687,6 @@ ipcMain.on("pet:stopWalk", stopWalk);
 ipcMain.on("pet:moveBy", (_e, dx, dy) => {
   if (!petWin) return;
   stopWalk();
-  lastCarried = Date.now();
   setEdge("free"); // held in the air while you carry it
   const [x, y] = petWin.getPosition();
   petWin.setPosition(Math.round(x + dx), Math.round(y + dy));

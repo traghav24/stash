@@ -13,6 +13,7 @@ import "./pet.css";
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const STAY_PUT_MS = 2 * 60 * 1000;
 
 // Little things an awake dog does when nobody's looking.
 const FIDGETS = ["hop", "tilt", "look", "wiggle", "stretch", "sniff"];
@@ -65,6 +66,7 @@ function Pet() {
     touchTimer.current = setTimeout(() => setTouch(null), 2800);
   };
   const drag = useRef(null);
+  const [lastPlaced, setLastPlaced] = useState(0);
   const ta = useRef(null);
   const picker = useRef(null);
   const inner = useRef(null);
@@ -292,18 +294,19 @@ function Pet() {
   }, [idle, asleep, running, face, fidget]);
 
   // Strolls: left alone for a bit, the dog walks along the bottom of the screen.
-  // Booleans only in the deps: objects change identity on every render, which used to
-  // restart this timer every few seconds so the stroll never happened.
+  // Depend on the settings and activity values that affect when the next stroll starts.
   const isWorking = !!running;
   const headsUp = !!nextTimed;
+  const strollEvery = settings.strollEvery ?? 2;
   useEffect(() => {
     if (!idle || !wanders || isWorking || headsUp) return;
     // awake: a stroll every 1-3 minutes; asleep: the odd sleepy wander every 6-12 minutes
     // roughly every `strollEvery` minutes (Settings ▸ The dog); four times rarer asleep
-    const every = (settings.strollEvery ?? 2) * 60000 * (asleep ? 4 : 1);
-    const t = setTimeout(() => api.petWander(), rand(every * 0.6, every * 1.4));
+    const every = strollEvery * 60000 * (asleep ? 4 : 1);
+    const settleFor = lastPlaced + STAY_PUT_MS - Date.now();
+    const t = setTimeout(() => api.petWander(), Math.max(settleFor, rand(every * 0.6, every * 1.4)));
     return () => clearTimeout(t);
-  }, [idle, wanders, asleep, isWorking, headsUp, walk]);
+  }, [idle, wanders, asleep, isWorking, headsUp, strollEvery, lastPlaced]);
 
   // ---- talking: little remarks, plan nudges, and the odd peek at your screen ----
   const live = useRef({});
@@ -645,8 +648,9 @@ function Pet() {
           const wasDrag = drag.current?.moved;
           drag.current = null;
           if (wasDrag) {
+            setLastPlaced(Date.now());
             setCarried(false);
-            api.petDropped(); // settles onto a wall or the bottom if it's near one
+            api.petDropped();
             blurt("drop", 0.45);
             setFidget("land");
             later(() => setFidget(null), 500);
