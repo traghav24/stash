@@ -33,6 +33,9 @@ let quoteWin = null;
 let hoverQuote = null;
 let nextQuoteId = 0;
 let pendingPetBounds = null;
+let pendingPetPosition = null;
+let nextPetPositionId = 0;
+let petDragPosition = null;
 let petWindowShift = { x: 0, y: 0 };
 let dogOffsetX = 0;
 
@@ -75,6 +78,8 @@ function createMain() {
 function createPet() {
   const { workArea } = screen.getPrimaryDisplay();
   pendingPetBounds = null;
+  pendingPetPosition = null;
+  petDragPosition = null;
   petWindowShift = { x: 0, y: 0 };
   dogOffsetX = 0;
   petFitsOpenCard = false;
@@ -560,10 +565,36 @@ function petBoundsForLayout() {
   return pendingPetBounds ?? actual;
 }
 
-function positionPet(x, y) {
-  pendingPetBounds = null;
+function positionInWorkArea(x, y, width, height, area) {
+  return {
+    x: Math.max(area.x, Math.min(x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(y, area.y + area.height - height)),
+  };
+}
+
+function positionWhileCarrying(x, y, width, height, area) {
+  // Keep the same edge spacing while carrying as when the dog settles.
+  const sideInset = Math.min(WALL_GAP, Math.max(0, Math.floor((area.width - width) / 2)));
+  const bottomInset = Math.min(BOTTOM_GAP, Math.max(0, area.height - height));
+  return positionInWorkArea(x, y, width, height, {
+    x: area.x + sideInset,
+    y: area.y,
+    width: area.width - 2 * sideInset,
+    height: area.height - bottomInset,
+  });
+}
+
+function positionPet(x, y, area) {
+  const b = petWin.getBounds();
+  const next = positionInWorkArea(x, y, b.width, b.height, area);
+  const pending = pendingPetPosition;
+  if (pending) {
+    pending.bounds = { ...pending.bounds, ...next };
+    pendingPetBounds = pending.bounds;
+  } else pendingPetBounds = null;
   hoverPointDuringFit = null;
-  petWin.setPosition(x, y);
+  const safe = pending ? positionInWorkArea(next.x, next.y, pending.surfaceWidth, pending.surfaceHeight, area) : next;
+  if (b.x !== safe.x || b.y !== safe.y) petWin.setPosition(safe.x, safe.y);
 }
 
 // Which surface the dog is on: the bottom edge, the left or right wall, or "free"
@@ -639,7 +670,7 @@ function planRoute(b, area) {
 }
 
 function wander() {
-  if (!petWin || petWin.isDestroyed() || walkTimer || petIsOpen || hiddenForVideo || petHover) return;
+  if (!petWin || petWin.isDestroyed() || walkTimer || petDragPosition || petIsOpen || hiddenForVideo || petHover) return;
   const b = petBoundsForLayout();
   if (cursorOnDog(screen.getCursorScreenPoint(), b)) return;
   const area = screen.getDisplayMatching(b).workArea;
@@ -663,7 +694,7 @@ function wander() {
       // a little hop down to the bottom edge, speeding up as it drops
       if (nb.y < floor - 1) {
         fall = Math.min(fall * 1.18, 28);
-        return positionPet(nb.x, Math.round(Math.min(floor, nb.y + fall)));
+        return positionPet(nb.x, Math.round(Math.min(floor, nb.y + fall)), a);
       }
       i++;
       pos = null;
@@ -692,11 +723,11 @@ function wander() {
     const step = Math.sign(d) * Math.min(speed, Math.abs(d)); // sub-pixel steps, so slow still looks smooth
     if (leg.axis === "x") {
       pos.x += step;
-      positionPet(Math.round(pos.x), floor);
+      positionPet(Math.round(pos.x), floor, a);
     } else {
       pos.y += step;
       const x = leg.edge === "left" ? leftXFor(nb, a) : rightXFor(nb, a); // stuck to its wall
-      positionPet(x, Math.round(pos.y));
+      positionPet(x, Math.round(pos.y), a);
     }
   }
   restartWalk = () => {
@@ -710,18 +741,19 @@ function wander() {
 // When you put the dog down near an edge or a bottom corner, it settles there.
 ipcMain.on("pet:dropped", () => {
   if (!petWin) return;
+  petDragPosition = null;
   const b = petWin.getBounds();
   const area = screen.getDisplayMatching(b).workArea;
   const snapDistance = 60;
   const edge = edgeAt(b, area, snapDistance);
-  if (edge === "left") positionPet(leftXFor(b, area), b.y);
-  else if (edge === "right") positionPet(rightXFor(b, area), b.y);
+  if (edge === "left") positionPet(leftXFor(b, area), b.y, area);
+  else if (edge === "right") positionPet(rightXFor(b, area), b.y, area);
   else if (edge === "bottom") {
     const left = leftXFor(b, area);
     const right = rightXFor(b, area);
     const corner = Math.abs(b.x - left) <= Math.abs(b.x - right) ? left : right;
     const x = Math.abs(b.x - corner) <= snapDistance ? corner : b.x;
-    positionPet(x, bottomYFor(b, area));
+    positionPet(x, bottomYFor(b, area), area);
   }
   setEdge(edge);
 });
@@ -812,12 +844,22 @@ ipcMain.on("pet:wander", wander);
 ipcMain.on("pet:pauseWalk", pauseWalk);
 ipcMain.on("pet:stopWalk", stopWalk);
 
-ipcMain.on("pet:moveBy", (_e, dx, dy) => {
-  if (!petWin) return;
+ipcMain.on("pet:moveBy", (e, dx, dy) => {
+  if (e.sender !== petWin?.webContents || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  const b = petWin.getBounds();
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const width = pendingPetPosition?.surfaceWidth ?? b.width;
+  const height = pendingPetPosition?.surfaceHeight ?? b.height;
+  if (workArea.width < width || workArea.height < height) return;
+  const x = Math.round(b.x + dx);
+  const y = Math.round(b.y + dy);
+  petDragPosition = { x, y, workArea };
+  petWindowShift = { x: 0, y: 0 };
   stopWalk();
+  hideHoverQuote();
   setEdge("free"); // held in the air while you carry it
-  const [x, y] = petWin.getPosition();
-  positionPet(Math.round(x + dx), Math.round(y + dy));
+  const next = positionWhileCarrying(x, y, b.width, b.height, workArea);
+  positionPet(next.x, next.y, workArea);
 });
 ipcMain.on("pet:setOpen", (_e, open, resume) => {
   if (!petWin) return;
@@ -836,16 +878,17 @@ ipcMain.on("pet:fit", (_e, contentWidth, contentHeight, dogWidthWithPadding, has
   if (!petWin || ![contentWidth, contentHeight, dogWidthWithPadding].every(Number.isFinite)) return;
   petFitsOpenCard = hasCard;
   const b = petBoundsForLayout();
-  const area = screen.getDisplayMatching(b).workArea;
+  const area = petDragPosition?.workArea ?? screen.getDisplayMatching(b).workArea;
   const w = Math.min(area.width, Math.max(60, Math.min(600, Math.ceil(contentWidth))));
   const h = Math.min(area.height, Math.max(60, Math.min(600, Math.ceil(contentHeight))));
   const onLeft = petEdge === "left";
   // Undo the previous clamp before resizing so closing the card restores the spot.
-  const preferredX = b.x - petWindowShift.x + (onLeft ? 0 : b.width - w);
-  const preferredY = b.y - petWindowShift.y + b.height - h;
-  const x = Math.max(area.x, Math.min(preferredX, area.x + area.width - w));
-  const y = Math.max(area.y, Math.min(preferredY, area.y + area.height - h));
-  petWindowShift = { x: x - preferredX, y: y - preferredY };
+  const preferredX = petDragPosition?.x ?? b.x - petWindowShift.x + (onLeft ? 0 : b.width - w);
+  const preferredY = petDragPosition?.y ?? b.y - petWindowShift.y + b.height - h;
+  const { x, y } = petDragPosition
+    ? positionWhileCarrying(preferredX, preferredY, w, h, area)
+    : positionInWorkArea(preferredX, preferredY, w, h, area);
+  petWindowShift = petDragPosition ? { x: 0, y: 0 } : { x: x - preferredX, y: y - preferredY };
   const next = { x, y, width: w, height: h };
   const cursor = petHover && bubble ? screen.getCursorScreenPoint() : null;
   const heldHover = cursor && cursorOnDog(cursor, b);
@@ -864,12 +907,33 @@ ipcMain.on("pet:fit", (_e, contentWidth, contentHeight, dogWidthWithPadding, has
   };
   if (!bubble) hoverPointDuringFit = null;
   else if (heldHover && !cursorOnDog(cursor, next)) hoverPointDuringFit = cursor;
-  petWin.webContents.send("pet:layout", { width: w, height: h, dogOffsetX });
-  if (sameBounds(b, next)) return;
+  if (sameBounds(b, next)) {
+    petWin.webContents.send("pet:layout", { width: w, height: h, dogOffsetX, positionId: pendingPetPosition?.id });
+    return;
+  }
+  const actual = petWin.getBounds();
+  const surfaceWidth = Math.max(w, actual.width, pendingPetPosition?.surfaceWidth ?? 0);
+  const surfaceHeight = Math.max(h, actual.height, pendingPetPosition?.surfaceHeight ?? 0);
+  // macOS can move the old rendered surface before it paints the new size.
+  const safe = positionInWorkArea(x, y, surfaceWidth, surfaceHeight, area);
+  pendingPetPosition = surfaceWidth > w || surfaceHeight > h
+    ? { id: ++nextPetPositionId, bounds: next, surfaceWidth, surfaceHeight }
+    : null;
   pendingPetBounds = next;
+  petWin.webContents.send("pet:layout", { width: w, height: h, dogOffsetX, positionId: pendingPetPosition?.id });
   if (process.env.STASH_DEBUG) console.log(`[stash] ${(process.uptime()).toFixed(1)}s dog window ${b.width}x${b.height} -> ${w}x${h}`);
-  petWin.setBounds(next);
+  petWin.setBounds({ ...next, ...safe });
   if (sameBounds(petWin.getBounds(), next)) pendingPetBounds = null;
+});
+
+ipcMain.on("pet:positionReady", (e, id) => {
+  const pending = pendingPetPosition;
+  if (e.sender !== petWin?.webContents || !pending || pending.id !== id) return;
+  const actual = petWin.getBounds();
+  const { x, y, width, height } = pending.bounds;
+  if (actual.width !== width || actual.height !== height) return;
+  pendingPetPosition = null;
+  if (actual.x !== x || actual.y !== y) petWin.setPosition(x, y);
 });
 
 async function quickCapture() {

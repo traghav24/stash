@@ -45,7 +45,7 @@
 }
 .dogwrap:active { cursor: grabbing; }
 .pet.over .dogwrap { transform: scale(1.14); }
-.dogwrap.carried { transform: rotate(-8deg) translateY(-6px); filter: drop-shadow(0 14px 12px rgba(43, 42, 51, 0.22)); }
+.dogwrap.carried { transform: rotate(-5deg) translateY(-6px); filter: drop-shadow(0 14px 12px rgba(43, 42, 51, 0.22)); }
 /* the dog's box; on a wall it is turned 90° (see pet.jsx) */
 .orient { position: relative; }
 .flip {
@@ -217,6 +217,8 @@
 .pet.edge-left { align-items: flex-start; }
 .pet.edge-left .petinner { right: auto; left: 0; align-items: flex-start; padding: 22px 14px 8px 4px; }
 .pet.edge-right .petinner { padding-right: 4px; }
+.pet.edge-left .fidget-land { transform-origin: bottom left; }
+.pet.edge-right .fidget-land { transform-origin: bottom right; }
 /* the look-over-the-shoulder fidget would un-turn the dog for a moment on a wall */
 .pet.on-wall .fidget-look .flip { animation: none; }
 

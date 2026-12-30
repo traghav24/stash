@@ -149,6 +149,8 @@ function Pet() {
   useLayoutEffect(() => {
     const el = inner.current;
     let fit = null;
+    let positionFrame;
+    let scheduledPositionId;
     const reveal = () => {
       const { innerWidth, innerHeight } = window;
       if (api.isElectron && (!fit || fit.width !== innerWidth || fit.height !== innerHeight)) return;
@@ -158,6 +160,14 @@ function Pet() {
         if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) continue;
         part.dataset.fitted = "";
         if (part.classList.contains("petcard")) ta.current?.focus({ preventScroll: true });
+      }
+      if (fit?.positionId && fit.positionId !== scheduledPositionId) {
+        scheduledPositionId = fit.positionId;
+        cancelAnimationFrame(positionFrame);
+        const id = fit.positionId;
+        positionFrame = requestAnimationFrame(() => {
+          positionFrame = requestAnimationFrame(() => api.petPositionReady(id));
+        });
       }
     };
     const measure = () => {
@@ -184,6 +194,7 @@ function Pet() {
       observer.disconnect();
       children.disconnect();
       unsubscribe();
+      cancelAnimationFrame(positionFrame);
       window.removeEventListener("resize", reveal);
     };
   }, []);
@@ -600,7 +611,7 @@ function Pet() {
   } else if (nextTimed) bubble = `${nextTimed.i.title.slice(0, 22)} in ${Math.round(nextTimed.mins)} min`;
   else if (say) bubble = say.text;
 
-  const shown = open ? touch?.text : bubble; // with the card open, only reactions show
+  const shown = carried ? null : open ? touch?.text : bubble;
 
   // On a wall the dog turns 90°, feet against the wall, head the way it's going (up when resting).
   const side = carried ? "free" : walk?.edge || edge;
@@ -778,7 +789,6 @@ function Pet() {
           if (!active.moved && Math.abs(dx) + Math.abs(dy) <= 3) return;
           if (!active.moved) {
             setCarried(true);
-            blurt("pickup", 0.5);
           }
           active.moved = true;
           active.x = e.screenX;

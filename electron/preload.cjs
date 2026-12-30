@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld("stash", {
   onWalk: on("pet:walk"),
   onEdge: on("pet:edge"),
   onPetLayout: on("pet:layout"),
+  petPositionReady: (id) => ipcRenderer.send("pet:positionReady", id),
   petShowQuote: (quote) => ipcRenderer.send("pet:showQuote", quote),
   initialQuote: () => ipcRenderer.invoke("quote:initial"),
   onQuoteContent: on("quote:content"),
