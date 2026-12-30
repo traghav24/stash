@@ -38,6 +38,7 @@
   left: clamp(calc(-1 * var(--dog-offset-room)), var(--dog-offset-x, 0px), var(--dog-offset-room));
   flex: none;
   cursor: grab;
+  touch-action: none;
   filter: drop-shadow(0 4px 8px rgba(43, 42, 51, 0.18));
   transform-origin: bottom center;
   transition: transform 0.25s cubic-bezier(.3, 1.6, .5, 1);

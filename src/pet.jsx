@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { api, mediaUrl } from "./api.js";
 import Dog, { stageHeight } from "./Dog.jsx";
 import { useStash, useNow, captureFromDataTransfer, attachmentsFromDataTransfer, filesToAttachments, saveAttachment } from "./useStash.js";
@@ -198,6 +198,27 @@ function Pet() {
 
   const later = (fn, ms) => timers.current.push(setTimeout(fn, ms));
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
+
+  const finishDrag = (pointerId) => {
+    const active = drag.current;
+    if (!active || active.pointerId !== pointerId) return;
+    drag.current = null;
+    if (active.target.hasPointerCapture(pointerId)) active.target.releasePointerCapture(pointerId);
+    if (active.moved) {
+      setLastPlaced(Date.now());
+      setCarried(false);
+      api.petDropped();
+      blurt("drop", 0.45);
+      setFidget("land");
+      later(() => setFidget(null), 500);
+    }
+    return active;
+  };
+  const cancelDragOnBlur = useEffectEvent(() => finishDrag(drag.current?.pointerId));
+  useEffect(() => {
+    window.addEventListener("blur", cancelDragOnBlur);
+    return () => window.removeEventListener("blur", cancelDragOnBlur);
+  }, []);
 
   // A reaction is a little sequence of poses, e.g. glowing, then a satisfied tongue.
   const react = (seq = [["glowing", 1400], ["peek-tongue", 1400]]) => {
@@ -739,37 +760,36 @@ function Pet() {
         onMouseEnter={() => !api.isElectron && setHover(true)}
         onMouseLeave={() => !api.isElectron && setHover(false)}
         onPointerDown={(e) => {
+          if (e.button !== 0 || drag.current) return;
           api.petPauseWalk();
-          drag.current = { x: e.screenX, y: e.screenY, moved: false };
+          drag.current = { pointerId: e.pointerId, target: e.currentTarget, x: e.screenX, y: e.screenY, moved: false };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
-          if (!drag.current) return;
-          const dx = e.screenX - drag.current.x;
-          const dy = e.screenY - drag.current.y;
-          if (Math.abs(dx) + Math.abs(dy) > 3 || drag.current.moved) {
-            if (!drag.current.moved) {
-              setCarried(true);
-              blurt("pickup", 0.5);
-            }
-            drag.current.moved = true;
-            api.petMoveBy(dx, dy);
-            drag.current.x = e.screenX;
-            drag.current.y = e.screenY;
-          }
-        }}
-        onPointerUp={() => {
-          const wasDrag = drag.current?.moved;
-          drag.current = null;
-          if (wasDrag) {
-            setLastPlaced(Date.now());
-            setCarried(false);
-            api.petDropped();
-            blurt("drop", 0.45);
-            setFidget("land");
-            later(() => setFidget(null), 500);
+          const active = drag.current;
+          if (!active || active.pointerId !== e.pointerId) return;
+          // A moving native window can miss pointerup. Never move after the button is released.
+          if (!(e.buttons & 1)) {
+            finishDrag(e.pointerId);
             return;
           }
+          const dx = e.screenX - active.x;
+          const dy = e.screenY - active.y;
+          if (!active.moved && Math.abs(dx) + Math.abs(dy) <= 3) return;
+          if (!active.moved) {
+            setCarried(true);
+            blurt("pickup", 0.5);
+          }
+          active.moved = true;
+          active.x = e.screenX;
+          active.y = e.screenY;
+          api.petMoveBy(dx, dy);
+        }}
+        onPointerCancel={(e) => finishDrag(e.pointerId)}
+        onLostPointerCapture={(e) => finishDrag(e.pointerId)}
+        onPointerUp={(e) => {
+          const finished = finishDrag(e.pointerId);
+          if (!finished || finished.moved) return;
           // one click: the card, right away. a quick second click: the Stash window.
           const now = Date.now();
           if (now - lastClick.current < 300) {
