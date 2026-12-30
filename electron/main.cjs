@@ -29,6 +29,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: "stash-media", privileges: { sta
 
 let mainWin = null;
 let petWin = null;
+let pendingPetBounds = null;
 let petWindowShift = { x: 0, y: 0 };
 let dogOffsetX = 0;
 
@@ -67,9 +68,11 @@ function createMain() {
 
 function createPet() {
   const { workArea } = screen.getPrimaryDisplay();
+  pendingPetBounds = null;
   petWindowShift = { x: 0, y: 0 };
   dogOffsetX = 0;
   petFitsOpenCard = false;
+  hoverPointDuringFit = null;
   petWin = new BrowserWindow({
     width: PET.small.w,
     height: PET.small.h,
@@ -471,6 +474,22 @@ const bottomYFor = (b, area) => area.y + area.height - b.height - BOTTOM_GAP;
 const leftXFor = (b, area) => area.x + WALL_GAP;
 const rightXFor = (b, area) => area.x + area.width - b.width - WALL_GAP;
 
+function sameBounds(a, b) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function petBoundsForLayout() {
+  const actual = petWin.getBounds();
+  if (pendingPetBounds && sameBounds(actual, pendingPetBounds)) pendingPetBounds = null;
+  return pendingPetBounds ?? actual;
+}
+
+function positionPet(x, y) {
+  pendingPetBounds = null;
+  hoverPointDuringFit = null;
+  petWin.setPosition(x, y);
+}
+
 // Which surface the dog is on: the bottom edge, the left or right wall, or "free"
 // (somewhere you dropped it). The dog's page turns the drawing to match.
 let petEdge = "bottom";
@@ -545,7 +564,7 @@ function planRoute(b, area) {
 
 function wander() {
   if (!petWin || petWin.isDestroyed() || walkTimer || petIsOpen || hiddenForVideo || petHover) return;
-  const b = petWin.getBounds();
+  const b = petBoundsForLayout();
   if (cursorOnDog(screen.getCursorScreenPoint(), b)) return;
   const area = screen.getDisplayMatching(b).workArea;
   const edge = edgeAt(b, area);
@@ -568,7 +587,7 @@ function wander() {
       // a little hop down to the bottom edge, speeding up as it drops
       if (nb.y < floor - 1) {
         fall = Math.min(fall * 1.18, 28);
-        return petWin.setPosition(nb.x, Math.round(Math.min(floor, nb.y + fall)));
+        return positionPet(nb.x, Math.round(Math.min(floor, nb.y + fall)));
       }
       i++;
       pos = null;
@@ -597,11 +616,11 @@ function wander() {
     const step = Math.sign(d) * Math.min(speed, Math.abs(d)); // sub-pixel steps, so slow still looks smooth
     if (leg.axis === "x") {
       pos.x += step;
-      petWin.setPosition(Math.round(pos.x), floor);
+      positionPet(Math.round(pos.x), floor);
     } else {
       pos.y += step;
       const x = leg.edge === "left" ? leftXFor(nb, a) : rightXFor(nb, a); // stuck to its wall
-      petWin.setPosition(x, Math.round(pos.y));
+      positionPet(x, Math.round(pos.y));
     }
   }
   restartWalk = () => {
@@ -619,14 +638,14 @@ ipcMain.on("pet:dropped", () => {
   const area = screen.getDisplayMatching(b).workArea;
   const snapDistance = 60;
   const edge = edgeAt(b, area, snapDistance);
-  if (edge === "left") petWin.setPosition(leftXFor(b, area), b.y);
-  else if (edge === "right") petWin.setPosition(rightXFor(b, area), b.y);
+  if (edge === "left") positionPet(leftXFor(b, area), b.y);
+  else if (edge === "right") positionPet(rightXFor(b, area), b.y);
   else if (edge === "bottom") {
     const left = leftXFor(b, area);
     const right = rightXFor(b, area);
     const corner = Math.abs(b.x - left) <= Math.abs(b.x - right) ? left : right;
     const x = Math.abs(b.x - corner) <= snapDistance ? corner : b.x;
-    petWin.setPosition(x, bottomYFor(b, area));
+    positionPet(x, bottomYFor(b, area));
   }
   setEdge(edge);
 });
@@ -635,7 +654,7 @@ ipcMain.on("pet:dropped", () => {
 // unreliable on a window that resizes itself (macOS reports a false "leave" on every resize).
 let petHover = false;
 let petBubble = null; // where the speech bubble is inside the dog's window, if showing
-ipcMain.on("pet:bubble", (_e, r) => (petBubble = r));
+let hoverPointDuringFit = null;
 function cursorOnDog(p, b) {
   const size = store.getSettings().dogSize ?? 140; // the zone grows and shrinks with the dog
   const flat = { w: Math.round(size + 16), h: Math.round(size * 0.77 + 16) };
@@ -647,7 +666,7 @@ function cursorOnDog(p, b) {
 setInterval(() => {
   if (!petWin || petWin.isDestroyed()) return;
   const p = screen.getCursorScreenPoint();
-  const b = petWin.getBounds();
+  const b = petBoundsForLayout();
   const onDog = cursorOnDog(p, b);
   // Let the renderer settle out of its walking state before it handles the hover.
   if (onDog) pauseWalk();
@@ -655,13 +674,14 @@ setInterval(() => {
   // it open; the rest of the window doesn't, so moving away closes it straight away
   const r = petBubble;
   const onBubble = !!r && p.x >= b.x + r.x - 6 && p.x <= b.x + r.x + r.w + 6 && p.y >= b.y + r.y - 6 && p.y <= b.y + r.y + r.h + 24; // +24 bridges the gap down to the dog
-  const inside = onDog || (petHover && onBubble);
+  if (hoverPointDuringFit && (p.x !== hoverPointDuringFit.x || p.y !== hoverPointDuringFit.y)) hoverPointDuringFit = null;
+  const inside = onDog || (petHover && (onBubble || !!hoverPointDuringFit));
   if (inside !== petHover) {
     petHover = inside;
     petWin.webContents.send("pet:hover", inside);
     if (process.env.STASH_DEBUG) console.log(`[stash] ${process.uptime().toFixed(1)}s hover ${inside}`);
   }
-  if (!inside && !petIsOpen && !petFitsOpenCard && !walkTimer && restartWalk) {
+  if (!inside && !petIsOpen && !petFitsOpenCard && !pendingPetBounds && !walkTimer && restartWalk) {
     if (resumeAfterCard && !hiddenForVideo && store.getSettings().petWanders !== false) {
       resumeAfterCard = false;
       restartWalk?.();
@@ -716,7 +736,7 @@ ipcMain.on("pet:moveBy", (_e, dx, dy) => {
   stopWalk();
   setEdge("free"); // held in the air while you carry it
   const [x, y] = petWin.getPosition();
-  petWin.setPosition(Math.round(x + dx), Math.round(y + dy));
+  positionPet(Math.round(x + dx), Math.round(y + dy));
 });
 ipcMain.on("pet:setOpen", (_e, open, resume) => {
   if (!petWin) return;
@@ -730,13 +750,13 @@ ipcMain.on("pet:setOpen", (_e, open, resume) => {
 });
 
 // Fit the card or bubble inside the display while retaining the dog's resting anchor.
-ipcMain.on("pet:fit", (_e, w, h, dogWidthWithPadding, hasCard) => {
-  if (!petWin || ![w, h, dogWidthWithPadding].every(Number.isFinite)) return;
+ipcMain.on("pet:fit", (_e, contentWidth, contentHeight, dogWidthWithPadding, hasCard, bubble) => {
+  if (!petWin || ![contentWidth, contentHeight, dogWidthWithPadding].every(Number.isFinite)) return;
   petFitsOpenCard = hasCard;
-  const b = petWin.getBounds();
+  const b = petBoundsForLayout();
   const area = screen.getDisplayMatching(b).workArea;
-  w = Math.min(area.width, Math.max(60, Math.min(600, Math.ceil(w))));
-  h = Math.min(area.height, Math.max(60, Math.min(600, Math.ceil(h))));
+  const w = Math.min(area.width, Math.max(60, Math.min(600, Math.ceil(contentWidth))));
+  const h = Math.min(area.height, Math.max(60, Math.min(600, Math.ceil(contentHeight))));
   const onLeft = petEdge === "left";
   // Undo the previous clamp before resizing so closing the card restores the spot.
   const preferredX = b.x - petWindowShift.x + (onLeft ? 0 : b.width - w);
@@ -744,19 +764,30 @@ ipcMain.on("pet:fit", (_e, w, h, dogWidthWithPadding, hasCard) => {
   const x = Math.max(area.x, Math.min(preferredX, area.x + area.width - w));
   const y = Math.max(area.y, Math.min(preferredY, area.y + area.height - h));
   petWindowShift = { x: x - preferredX, y: y - preferredY };
+  const next = { x, y, width: w, height: h };
+  const cursor = petHover && bubble ? screen.getCursorScreenPoint() : null;
+  const heldHover = cursor && cursorOnDog(cursor, b);
 
   // The card can move sideways without moving the dog along with it.
   const room = Math.max(0, w - dogWidthWithPadding);
-  const offset = onLeft
+  dogOffsetX = onLeft
     ? Math.min(room, Math.max(0, -petWindowShift.x))
     : Math.max(-room, Math.min(0, -petWindowShift.x));
-  if (offset !== dogOffsetX) {
-    dogOffsetX = offset;
-    petWin.webContents.send("pet:dogOffset", offset);
-  }
-  if (b.x === x && b.y === y && b.width === w && b.height === h) return;
+  // Use unanimated bubble coordinates in the same window layout as the dog hitbox.
+  petBubble = bubble && {
+    x: bubble.x + (onLeft ? 0 : w - contentWidth),
+    y: bubble.y + h - contentHeight,
+    w: bubble.w,
+    h: bubble.h,
+  };
+  if (!bubble) hoverPointDuringFit = null;
+  else if (heldHover && !cursorOnDog(cursor, next)) hoverPointDuringFit = cursor;
+  petWin.webContents.send("pet:layout", { width: w, height: h, dogOffsetX });
+  if (sameBounds(b, next)) return;
+  pendingPetBounds = next;
   if (process.env.STASH_DEBUG) console.log(`[stash] ${(process.uptime()).toFixed(1)}s dog window ${b.width}x${b.height} -> ${w}x${h}`);
-  petWin.setBounds({ x, y, width: w, height: h });
+  petWin.setBounds(next);
+  if (sameBounds(petWin.getBounds(), next)) pendingPetBounds = null;
 });
 
 async function quickCapture() {

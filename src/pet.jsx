@@ -54,7 +54,6 @@ function Pet() {
   const [heldPose, setHeldPose] = useState(null); // the shape kept while you hover
   const [say, setSay] = useState(null); // something the dog is saying: { text, action }
   const [touch, setTouch] = useState(null); // a quick reaction to being patted, picked up or put down
-  const [dogOffsetX, setDogOffsetX] = useState(0);
   const touchRecent = useRef([]);
   const lastClick = useRef(0); // for telling a double-click apart
   const dragDepth = useRef(0); // drag enter/leave fire for every child, so count them
@@ -69,58 +68,54 @@ function Pet() {
   const drag = useRef(null);
   const [lastPlaced, setLastPlaced] = useState(0);
   const ta = useRef(null);
-  const card = useRef(null);
   const picker = useRef(null);
   const pickingFile = useRef(false);
   const pendingAttachments = useRef(0);
   const inner = useRef(null);
   const timers = useRef([]);
 
-  // Size the window to exactly what's showing.
-  useEffect(() => api.onDogOffset(setDogOffsetX), []);
-  useEffect(() => {
+  // Keep the new content hidden until the window can actually display its layout.
+  useLayoutEffect(() => {
     const el = inner.current;
-    if (!el) return;
-    // also tell the app where the bubble is, so hovering it (and only it) keeps it open
-    const reportBubble = () => {
-      const bub = el.querySelector(".bubble");
-      const r = bub && bub.getBoundingClientRect();
-      api.petBubble(r ? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null);
+    let fit = null;
+    const reveal = () => {
+      const { innerWidth, innerHeight } = window;
+      if (api.isElectron && (!fit || fit.width !== innerWidth || fit.height !== innerHeight)) return;
+      el.style.setProperty("--dog-offset-x", `${fit?.dogOffsetX ?? 0}px`);
+      for (const part of el.querySelectorAll(".petcard:not([data-fitted]), .bubble:not([data-fitted])")) {
+        const r = part.getBoundingClientRect();
+        if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) continue;
+        part.dataset.fitted = "";
+        if (part.classList.contains("petcard")) ta.current?.focus({ preventScroll: true });
+      }
     };
-    const ro = new ResizeObserver(() => {
+    const measure = () => {
       const r = el.getBoundingClientRect();
       const dog = el.querySelector(".dogwrap");
       const { paddingLeft, paddingRight } = getComputedStyle(el);
       const dogWidthWithPadding = dog.offsetWidth + parseFloat(paddingLeft) + parseFloat(paddingRight);
-      api.petFit(r.width, r.height, dogWidthWithPadding, !!el.querySelector(".petcard"));
-      reportBubble();
+      const bubble = el.querySelector(".bubble");
+      const bubbleBounds = bubble && { x: bubble.offsetLeft, y: bubble.offsetTop, w: bubble.offsetWidth, h: bubble.offsetHeight };
+      el.style.setProperty("--dog-width-with-padding", `${dogWidthWithPadding}px`);
+      api.petFit(r.width, r.height, dogWidthWithPadding, !!el.querySelector(".petcard"), bubbleBounds);
+      if (!api.isElectron) reveal();
+    };
+    const unsubscribe = api.onPetLayout((layout) => {
+      fit = layout;
+      reveal();
     });
-    ro.observe(el);
-    addEventListener("resize", reportBubble); // the window has moved around the bubble
-    return () => (ro.disconnect(), removeEventListener("resize", reportBubble));
-  }, []);
-
-  // The renderer lays out the card before the native window has room to show it.
-  useLayoutEffect(() => {
-    if (!open) return;
-    const el = card.current;
-    const showWhenFit = () => {
-      const r = el.getBoundingClientRect();
-      if (r.left < 0 || r.top < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight) return;
-      cleanup();
-      el.style.visibility = "visible";
-      if (document.hasFocus()) ta.current?.focus({ preventScroll: true });
-    };
-    const observer = new ResizeObserver(showWhenFit);
-    const cleanup = () => {
-      observer.disconnect();
-      window.removeEventListener("resize", showWhenFit);
-    };
+    const observer = new ResizeObserver(measure);
+    const children = new MutationObserver(measure);
     observer.observe(el);
-    window.addEventListener("resize", showWhenFit);
-    showWhenFit();
-    return cleanup;
-  }, [open]);
+    children.observe(el, { childList: true });
+    window.addEventListener("resize", reveal);
+    return () => {
+      observer.disconnect();
+      children.disconnect();
+      unsubscribe();
+      window.removeEventListener("resize", reveal);
+    };
+  }, []);
 
   // The text box grows with what you type (CSS caps it, then it scrolls).
   useLayoutEffect(() => {
@@ -575,7 +570,7 @@ function Pet() {
     >
       <div className="petinner" ref={inner} style={cardWindowLimits}>
       {open && (
-        <div className="petcard" ref={card}>
+        <div className="petcard">
           {atts.length > 0 && (
             <div className="atts">
               {atts.map((a) => (
@@ -674,7 +669,7 @@ function Pet() {
         ))}
       <div
         className={`dogwrap ${walk ? "walking" : ""} ${walk?.run ? "sprinting" : ""} ${fidget ? `fidget-${fidget}` : ""} ${carried ? "carried" : ""}`}
-        style={{ "--facing": facing, left: dogOffsetX }}
+        style={{ "--facing": facing }}
         // In the app, hover comes from the real cursor position (see onHover). In a browser, use mouse events.
         onMouseEnter={() => !api.isElectron && setHover(true)}
         onMouseLeave={() => !api.isElectron && setHover(false)}

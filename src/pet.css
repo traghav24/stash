@@ -33,7 +33,9 @@
    .posepop  = a little pop whenever the pose changes
    .dog      = the pose's own loop (breathing, bouncing, wagging) */
 .dogwrap {
+  --dog-offset-room: max(0px, calc(100vw - var(--dog-width-with-padding, 100vw)));
   position: relative;
+  left: clamp(calc(-1 * var(--dog-offset-room)), var(--dog-offset-x, 0px), var(--dog-offset-room));
   flex: none;
   cursor: grab;
   filter: drop-shadow(0 4px 8px rgba(43, 42, 51, 0.18));
@@ -132,7 +134,7 @@
   line-height: 1.1;
   text-align: center;
   overflow-wrap: anywhere;
-  animation: bubble .35s cubic-bezier(.3, 1.6, .5, 1);
+  animation: bubble .35s ease-out;
   transform-origin: bottom right;
 }
 @keyframes bubble { 0% { transform: scale(.6); opacity: 0 } 100% { transform: scale(1); opacity: 1 } }
@@ -143,7 +145,6 @@
   max-width: 100%;
   min-height: 0;
   overflow-y: auto;
-  visibility: hidden;
   background: var(--paper);
   border: 2px solid var(--ink);
   border-radius: 16px;
@@ -233,4 +234,5 @@
 
 /* quotes and pins arrive with a quick fade, not the springy grow */
 .bubble.quote { animation: quoteIn .14s ease-out; }
+.bubble:not([data-fitted]), .petcard:not([data-fitted]) { visibility: hidden; animation: none; }
 @keyframes quoteIn { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }
