@@ -29,13 +29,19 @@ protocol.registerSchemesAsPrivileged([{ scheme: "stash-media", privileges: { sta
 
 let mainWin = null;
 let petWin = null;
+let quoteWin = null;
+let hoverQuote = null;
+let nextQuoteId = 0;
 let pendingPetBounds = null;
 let petWindowShift = { x: 0, y: 0 };
 let dogOffsetX = 0;
 
-function load(win, page) {
-  if (DEV) win.loadURL(`http://localhost:5173/${page}`);
-  else win.loadFile(path.join(__dirname, "..", "dist", page));
+function load(win, page, query = {}) {
+  if (DEV) {
+    const url = new URL(page, "http://localhost:5173/");
+    url.search = new URLSearchParams(query);
+    win.loadURL(url.href);
+  } else win.loadFile(path.join(__dirname, "..", "dist", page), { query });
 }
 
 function broadcast(channel, payload) {
@@ -101,12 +107,81 @@ function createPet() {
 // it disappears while you watch something full screen and comes back when you leave.
 // macOS only honours this once the window is on screen, so it's applied after showing
 // and then checked every few seconds in case anything resets it.
-function pinToAllDesktops() {
-  if (!petWin || petWin.isDestroyed()) return;
-  petWin.setAlwaysOnTop(true, "floating");
+function pinToAllDesktops(win = petWin) {
+  if (!win || win.isDestroyed()) return;
+  win.setAlwaysOnTop(true, "floating");
   // skipTransformProcessType: don't briefly hide and restore the Dock icon, which can undo the pin
-  petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false, skipTransformProcessType: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false, skipTransformProcessType: true });
 }
+
+// Hover quotes have their own surface so the dog's window never moves or resizes to display one.
+function createQuoteWindow() {
+  quoteWin = new BrowserWindow({
+    width: 1,
+    height: 1,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    focusable: false,
+    acceptFirstMouse: true,
+    skipTaskbar: true,
+    fullscreenable: false,
+    show: false,
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), backgroundThrottling: false },
+  });
+  quoteWin.once("closed", () => { quoteWin = null; });
+  pipeErrors(quoteWin, "hover quote");
+  load(quoteWin, "pet.html", { hoverQuote: "1" });
+}
+
+function hideHoverQuote() {
+  if (!hoverQuote) return;
+  hoverQuote = null;
+  if (quoteWin && !quoteWin.isDestroyed()) {
+    quoteWin.hide();
+    quoteWin.webContents.send("quote:content", null);
+  }
+}
+
+ipcMain.on("pet:showQuote", (e, quote) => {
+  if (e.sender !== petWin?.webContents) return;
+  if (!quote || !petHover || petIsOpen || !petWin.isVisible()) return hideHoverQuote();
+  hoverQuote = { id: ++nextQuoteId, quote };
+  if (quoteWin) quoteWin.webContents.send("quote:content", hoverQuote);
+  else createQuoteWindow();
+});
+
+ipcMain.handle("quote:initial", (e) => e.sender === quoteWin?.webContents ? hoverQuote : null);
+ipcMain.on("quote:fit", (e, id, width, height) => {
+  if (e.sender !== quoteWin?.webContents || id !== hoverQuote?.id || !petWin?.isVisible()) return;
+  if (![width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+  const b = petBoundsForLayout();
+  const area = screen.getDisplayMatching(b).workArea;
+  width = Math.min(area.width, Math.ceil(width));
+  height = Math.min(area.height, Math.ceil(height));
+  const preferredX = petEdge === "left" ? b.x : b.x + b.width - width - 22;
+  const above = b.y + 18 - height;
+  const below = b.y + b.height - 4;
+  const preferredY = above >= area.y || below + height > area.y + area.height ? above : below;
+  const x = Math.max(area.x, Math.min(preferredX, area.x + area.width - width));
+  const y = Math.max(area.y, Math.min(preferredY, area.y + area.height - height));
+  const bounds = { x, y, width, height };
+  hoverQuote.bounds = bounds;
+  if (!sameBounds(quoteWin.getBounds(), bounds)) quoteWin.setBounds(bounds);
+  quoteWin.webContents.send("pet:layout", { id, width, height });
+});
+
+ipcMain.on("quote:display", (e, id, width, height) => {
+  if (e.sender !== quoteWin?.webContents || id !== hoverQuote?.id || !petWin?.isVisible()) return;
+  const bounds = hoverQuote.bounds;
+  if (!bounds || bounds.width !== width || bounds.height !== height || !sameBounds(quoteWin.getBounds(), bounds)) return;
+  if (!quoteWin.isVisible()) {
+    quoteWin.showInactive();
+    pinToAllDesktops(quoteWin);
+  }
+});
 // ---- hide while a video plays --------------------------------------------------
 // Apps playing video ask macOS to keep the display awake (Dia/Chrome: "Video Wake Lock",
 // Safari: "WebKit Media Playback", QuickTime, IINA, VLC, TV…). Music and podcasts don't.
@@ -157,6 +232,7 @@ function watchForVideo() {
     if (on && !hiddenForVideo) {
       hiddenForVideo = true;
       stopWalk();
+      hideHoverQuote();
       petWin.hide();
       if (process.env.STASH_DEBUG) console.log(`[stash] video playing in ${on}: dog hidden`);
     } else if (!on && hiddenForVideo) {
@@ -667,17 +743,22 @@ setInterval(() => {
   if (!petWin || petWin.isDestroyed()) return;
   const p = screen.getCursorScreenPoint();
   const b = petBoundsForLayout();
-  const onDog = cursorOnDog(p, b);
+  const visible = petWin.isVisible();
+  const onDog = visible && cursorOnDog(p, b);
   // Let the renderer settle out of its walking state before it handles the hover.
   if (onDog) pauseWalk();
   // once you're hovering, moving up onto the bubble itself (a pin you might click) keeps
   // it open; the rest of the window doesn't, so moving away closes it straight away
   const r = petBubble;
   const onBubble = !!r && p.x >= b.x + r.x - 6 && p.x <= b.x + r.x + r.w + 6 && p.y >= b.y + r.y - 6 && p.y <= b.y + r.y + r.h + 24; // +24 bridges the gap down to the dog
+  const q = quoteWin?.isVisible() && quoteWin.getBounds();
+  const onQuote = !!q && p.x >= q.x - 6 && p.x <= q.x + q.width + 6 && p.y >= q.y - 24 && p.y <= q.y + q.height + 24;
   if (hoverPointDuringFit && (p.x !== hoverPointDuringFit.x || p.y !== hoverPointDuringFit.y)) hoverPointDuringFit = null;
-  const inside = onDog || (petHover && (onBubble || !!hoverPointDuringFit));
+  const inside = onDog || (visible && petHover && (onQuote || (!hoverQuote && onBubble) || !!hoverPointDuringFit));
   if (inside !== petHover) {
     petHover = inside;
+    if (!inside) hideHoverQuote();
+    else if (!quoteWin && !petIsOpen) createQuoteWindow();
     petWin.webContents.send("pet:hover", inside);
     if (process.env.STASH_DEBUG) console.log(`[stash] ${process.uptime().toFixed(1)}s hover ${inside}`);
   }
@@ -742,6 +823,7 @@ ipcMain.on("pet:setOpen", (_e, open, resume) => {
   if (!petWin) return;
   petIsOpen = open;
   if (open) {
+    hideHoverQuote();
     resumeAfterCard = false;
     pauseWalk();
     petWin.focus();

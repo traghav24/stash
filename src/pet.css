@@ -235,4 +235,7 @@
 /* quotes and pins arrive with a quick fade, not the springy grow */
 .bubble.quote { animation: quoteIn .14s ease-out; }
 .bubble:not([data-fitted]), .petcard:not([data-fitted]) { visibility: hidden; animation: none; }
+.pet.quote-active .bubble { visibility: hidden; }
+.hover-quote-window { position: absolute; top: 0; left: 0; width: max-content; padding: 4px; user-select: none; }
+.hover-quote-window .bubble { margin: 0; }
 @keyframes quoteIn { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }

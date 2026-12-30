@@ -36,6 +36,77 @@ function dragKind(dt) {
   return "text";
 }
 
+function QuoteBubble({ quote }) {
+  if (quote.pin) return (
+    <button className="bubble quote pin" onClick={() => api.viewPin(quote.pin, quote.link)} title="Click to enlarge">
+      <img src={mediaUrl(quote.pin)} alt={quote.title || "a pin from your quote board"} draggable={false} />
+      <span className="pin-zoom" aria-hidden="true">⤢</span>
+      {quote.title && <span className="q-by">{quote.title}</span>}
+    </button>
+  );
+  return (
+    <div className="bubble quote">
+      <span className="q-text">“{quote.text}”</span>
+      <span className="q-by">— {quote.by}</span>
+    </div>
+  );
+}
+
+function HoverQuote() {
+  const [entry, setEntry] = useState(null);
+  const host = useRef(null);
+  useEffect(() => {
+    let receivedUpdate = false;
+    const unsubscribe = api.onQuoteContent((next) => {
+      receivedUpdate = true;
+      setEntry(next);
+    });
+    api.initialQuote().then((initial) => { if (!receivedUpdate) setEntry(initial); });
+    return () => { receivedUpdate = true; unsubscribe(); };
+  }, []);
+  useLayoutEffect(() => {
+    if (!entry) return;
+    const el = host.current;
+    const bubble = el.querySelector(".bubble");
+    const image = el.querySelector("img");
+    let fit = null;
+    let frame;
+    const reveal = () => {
+      if (!fit || fit.width !== window.innerWidth || fit.height !== window.innerHeight) return;
+      if (el.offsetWidth > fit.width || el.offsetHeight > fit.height) return;
+      const { width, height } = fit;
+      bubble.dataset.fitted = "";
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => api.quoteDisplay(entry.id, width, height));
+    };
+    const measure = () => {
+      if (image && !image.complete) return;
+      const { width, height } = el.getBoundingClientRect();
+      if (width > window.innerWidth || height > window.innerHeight) delete bubble.dataset.fitted;
+      api.quoteFit(entry.id, width, height);
+    };
+    const unsubscribe = api.onPetLayout((layout) => {
+      if (layout.id !== entry.id) return;
+      fit = layout;
+      reveal();
+    });
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    window.addEventListener("resize", reveal);
+    image?.addEventListener("load", measure);
+    image?.addEventListener("error", measure);
+    return () => {
+      observer.disconnect();
+      unsubscribe();
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", reveal);
+      image?.removeEventListener("load", measure);
+      image?.removeEventListener("error", measure);
+    };
+  }, [entry]);
+  return <div className="hover-quote-window" ref={host}>{entry && <QuoteBubble key={entry.id} quote={entry.quote} />}</div>;
+}
+
 
 function Pet() {
   const { items, settings } = useStash();
@@ -496,9 +567,13 @@ function Pet() {
 
   // ---- the speech bubble ---------------------------------------------------
   let bubble = null;
-  const showQuote = hover && quote && !busy;
+  const showQuote = hover && !!quote && !busy;
+  const showInlineQuote = showQuote && !api.isElectron;
+  useEffect(() => {
+    if (api.isElectron) api.petShowQuote(showQuote ? quote : null);
+  }, [showQuote, quote]);
   if (touch) bubble = touch.text; // a reaction always comes first
-  else if (showQuote) bubble = quote.pin ? `pin:${quote.pin}` : quote.text;
+  else if (showInlineQuote) bubble = quote.pin ? `pin:${quote.pin}` : quote.text;
   else if (running) {
     bubble = `${fmtDuration(runningEl) || "0 min"} in${runningEl > adjustedEstimate(running, settings) ? " · past your guess" : ""}`;
   } else if (nextTimed) bubble = `${nextTimed.i.title.slice(0, 22)} in ${Math.round(nextTimed.mins)} min`;
@@ -523,7 +598,7 @@ function Pet() {
 
   return (
     <div
-      className={`pet ${open ? "open" : ""} ${over ? "over" : ""} edge-${side} ${onWall ? "on-wall" : ""}`}
+      className={`pet ${open ? "open" : ""} ${over ? "over" : ""} edge-${side} ${onWall ? "on-wall" : ""} ${api.isElectron && showQuote ? "quote-active" : ""}`}
       onDragEnter={(e) => {
         e.preventDefault();
         dragDepth.current += 1;
@@ -649,18 +724,8 @@ function Pet() {
             {(say.action || say.update) && <span className="bubble-go" aria-hidden="true"> {say.update ? "↻" : "↗"}</span>}
           </button>
         ) : (
-          showQuote && quote.pin && shown === `pin:${quote.pin}` ? (
-            // one of your Pinterest pins, shown whole
-            <button className="bubble quote pin" key={shown} onClick={() => api.viewPin(quote.pin, quote.link)} title="Click to enlarge">
-              <img src={mediaUrl(quote.pin)} alt={quote.title || "a pin from your quote board"} draggable={false} />
-              <span className="pin-zoom" aria-hidden="true">⤢</span>
-              {quote.title && <span className="q-by">{quote.title}</span>}
-            </button>
-          ) : showQuote && shown === quote.text ? (
-            <div className="bubble quote" key={shown}>
-              <span className="q-text">“{quote.text}”</span>
-              <span className="q-by">— {quote.by}</span>
-            </div>
+          showInlineQuote ? (
+            <QuoteBubble key={shown} quote={quote} />
           ) : (
             <div className="bubble" key={shown}>
               {shown}
@@ -747,4 +812,5 @@ function Pet() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<Pet />);
+const hoverQuoteWindow = api.isElectron && new URLSearchParams(window.location.search).has("hoverQuote");
+createRoot(document.getElementById("root")).render(hoverQuoteWindow ? <HoverQuote /> : <Pet />);
