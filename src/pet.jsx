@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, mediaUrl } from "./api.js";
 import Dog, { stageHeight } from "./Dog.jsx";
 import { useStash, useNow, captureFromDataTransfer, attachmentsFromDataTransfer, filesToAttachments, saveAttachment } from "./useStash.js";
@@ -70,6 +70,8 @@ function Pet() {
   const [lastPlaced, setLastPlaced] = useState(0);
   const ta = useRef(null);
   const picker = useRef(null);
+  const pickingFile = useRef(false);
+  const pendingAttachments = useRef(0);
   const inner = useRef(null);
   const timers = useRef([]);
 
@@ -89,7 +91,7 @@ function Pet() {
       const dog = el.querySelector(".dogwrap");
       const { paddingLeft, paddingRight } = getComputedStyle(el);
       const dogWidthWithPadding = dog.offsetWidth + parseFloat(paddingLeft) + parseFloat(paddingRight);
-      api.petFit(r.width, r.height, dogWidthWithPadding);
+      api.petFit(r.width, r.height, dogWidthWithPadding, !!el.querySelector(".petcard"));
       reportBubble();
     });
     ro.observe(el);
@@ -171,16 +173,24 @@ function Pet() {
   );
 
   const openCard = () => {
-    api.petStopWalk();
     setOpen(true);
     api.petSetOpen(true);
-    setTimeout(() => ta.current?.focus(), 50);
+    ta.current?.focus();
   };
-  const close = () => {
+  const close = useCallback((resume = false) => {
     setOpen(false);
     setAtts([]);
-    api.petSetOpen(false);
-  };
+    api.petSetOpen(false, resume);
+  }, []);
+
+  useEffect(() => {
+    if (!open || text.trim() || atts.length) return;
+    const closeEmptyCard = () => {
+      if (!pickingFile.current && !pendingAttachments.current && !drag.current?.moved) close(true);
+    };
+    window.addEventListener("blur", closeEmptyCard);
+    return () => window.removeEventListener("blur", closeEmptyCard);
+  }, [open, text, atts.length, close]);
 
   // Closed without saving: a little goodbye (most of the time), and a promise to keep
   // anything you typed (always). Saving has its own reaction, so it doesn't use this.
@@ -195,7 +205,19 @@ function Pet() {
     touchTimer.current = setTimeout(() => setTouch(null), 2400);
   };
 
-  const addAtts = (more) => more.length && setAtts((a) => [...a, ...more]);
+  const attach = async (files) => {
+    pendingAttachments.current++;
+    try {
+      const more = await files;
+      if (more.length) {
+        setAtts((current) => [...current, ...more]);
+        ateIntoCard(more);
+      }
+      return more.length;
+    } finally {
+      pendingAttachments.current--;
+    }
+  };
   const save = async () => {
     // with attachments, the text becomes their note; on its own it's a note, link or to-do
     if (atts.length) for (const a of atts) await saveAttachment(a, text.trim());
@@ -513,11 +535,8 @@ function Pet() {
         if (open) {
           // card is open: attach it, so it gets saved together with the note
           const t = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"); // read before any await
-          const more = await attachmentsFromDataTransfer(e.dataTransfer);
-          if (more.length) {
-            addAtts(more);
-            ateIntoCard(more);
-          } else if (t) {
+          if (await attach(attachmentsFromDataTransfer(e.dataTransfer))) return;
+          if (t) {
             setText((x) => (x ? x + " " : "") + t.trim());
             ateIntoCard([{}]);
           } else setTouch(null);
@@ -549,6 +568,7 @@ function Pet() {
           )}
           <textarea
             ref={ta}
+            autoFocus
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={atts.length ? "add a note (optional)…" : "dump anything… paste an image, link or PDF"}
@@ -556,10 +576,7 @@ function Pet() {
               const hasFiles = [...(e.clipboardData?.items || [])].some((i) => i.kind === "file");
               if (!hasFiles) return; // plain text and links paste normally
               e.preventDefault();
-              attachmentsFromDataTransfer(e.clipboardData).then((more) => {
-                addAtts(more);
-                ateIntoCard(more);
-              });
+              attach(attachmentsFromDataTransfer(e.clipboardData));
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -575,16 +592,22 @@ function Pet() {
             type="file"
             multiple
             hidden
+            onCancel={() => { pickingFile.current = false; }}
             onChange={async (e) => {
-              const more = await filesToAttachments(e.target.files);
-              addAtts(more);
-              ateIntoCard(more);
-              e.target.value = "";
+              try {
+                await attach(filesToAttachments(e.target.files));
+              } finally {
+                pickingFile.current = false;
+                e.target.value = "";
+              }
               ta.current?.focus();
             }}
           />
           <div className="petrow">
-            <button className="link" onClick={() => picker.current?.click()}>+ add file</button>
+            <button className="link" onClick={() => {
+              pickingFile.current = true;
+              picker.current.click();
+            }}>+ add file</button>
             <button className="link" onClick={() => api.openMain()}>open stash</button>
             <span className="hint">↵ save · esc</span>
           </div>
@@ -630,7 +653,7 @@ function Pet() {
         onMouseEnter={() => !api.isElectron && setHover(true)}
         onMouseLeave={() => !api.isElectron && setHover(false)}
         onPointerDown={(e) => {
-          api.petStopWalk();
+          api.petPauseWalk();
           drag.current = { x: e.screenX, y: e.screenY, moved: false };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}

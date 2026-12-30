@@ -69,6 +69,7 @@ function createPet() {
   const { workArea } = screen.getPrimaryDisplay();
   petWindowShift = { x: 0, y: 0 };
   dogOffsetX = 0;
+  petFitsOpenCard = false;
   petWin = new BrowserWindow({
     width: PET.small.w,
     height: PET.small.h,
@@ -445,12 +446,21 @@ ipcMain.handle("app:openFile", (_e, p) => path.dirname(path.resolve(p)) === stor
 // ---- the dog wanders along whatever height you left it at --------------------
 let walkTimer = null;
 let petIsOpen = false;
+let restartWalk = null;
+let resumeAfterCard = false;
+let petFitsOpenCard = false;
 
-function stopWalk() {
+function pauseWalk() {
   if (!walkTimer) return;
   clearInterval(walkTimer);
   walkTimer = null;
   if (petWin && !petWin.isDestroyed()) petWin.webContents.send("pet:walk", { walking: false });
+}
+
+function stopWalk() {
+  pauseWalk();
+  restartWalk = null;
+  resumeAfterCard = false;
 }
 
 const BOTTOM_GAP = 8; // how far above the Dock / screen edge the dog walks
@@ -547,7 +557,7 @@ function wander() {
   let fall = 2;
   let started = Date.now();
   let announced = -1;
-  walkTimer = setInterval(() => {
+  function stepWalk() {
     if (!petWin || petWin.isDestroyed()) return stopWalk();
     const leg = legs[i];
     if (!leg) return stopWalk();
@@ -593,7 +603,13 @@ function wander() {
       const x = leg.edge === "left" ? leftXFor(nb, a) : rightXFor(nb, a); // stuck to its wall
       petWin.setPosition(x, Math.round(pos.y));
     }
-  }, 16);
+  }
+  restartWalk = () => {
+    pos = null;
+    announced = -1;
+    walkTimer = setInterval(stepWalk, 16);
+  };
+  restartWalk();
 }
 
 // When you put the dog down near an edge or a bottom corner, it settles there.
@@ -634,7 +650,7 @@ setInterval(() => {
   const b = petWin.getBounds();
   const onDog = cursorOnDog(p, b);
   // Let the renderer settle out of its walking state before it handles the hover.
-  if (onDog) stopWalk();
+  if (onDog) pauseWalk();
   // once you're hovering, moving up onto the bubble itself (a pin you might click) keeps
   // it open; the rest of the window doesn't, so moving away closes it straight away
   const r = petBubble;
@@ -644,6 +660,12 @@ setInterval(() => {
     petHover = inside;
     petWin.webContents.send("pet:hover", inside);
     if (process.env.STASH_DEBUG) console.log(`[stash] ${process.uptime().toFixed(1)}s hover ${inside}`);
+  }
+  if (!inside && !petIsOpen && !petFitsOpenCard && !walkTimer && restartWalk) {
+    if (resumeAfterCard && !hiddenForVideo && store.getSettings().petWanders !== false) {
+      resumeAfterCard = false;
+      restartWalk?.();
+    } else stopWalk();
   }
 }, 50); // ~20 checks a second, so hover starts and ends without a noticeable delay
 
@@ -686,6 +708,7 @@ async function peek() {
 ipcMain.handle("pet:peek", () => peek());
 
 ipcMain.on("pet:wander", wander);
+ipcMain.on("pet:pauseWalk", pauseWalk);
 ipcMain.on("pet:stopWalk", stopWalk);
 
 ipcMain.on("pet:moveBy", (_e, dx, dy) => {
@@ -695,16 +718,21 @@ ipcMain.on("pet:moveBy", (_e, dx, dy) => {
   const [x, y] = petWin.getPosition();
   petWin.setPosition(Math.round(x + dx), Math.round(y + dy));
 });
-ipcMain.on("pet:setOpen", (_e, open) => {
+ipcMain.on("pet:setOpen", (_e, open, resume) => {
   if (!petWin) return;
   petIsOpen = open;
-  if (open) stopWalk();
-  if (open) petWin.focus();
+  if (open) {
+    resumeAfterCard = false;
+    pauseWalk();
+    petWin.focus();
+  } else if (resume && restartWalk) resumeAfterCard = true;
+  else stopWalk();
 });
 
 // Fit the card or bubble inside the display while retaining the dog's resting anchor.
-ipcMain.on("pet:fit", (_e, w, h, dogWidthWithPadding) => {
+ipcMain.on("pet:fit", (_e, w, h, dogWidthWithPadding, hasCard) => {
   if (!petWin || ![w, h, dogWidthWithPadding].every(Number.isFinite)) return;
+  petFitsOpenCard = hasCard;
   w = Math.max(60, Math.min(600, Math.ceil(w)));
   h = Math.max(60, Math.min(600, Math.ceil(h)));
   const b = petWin.getBounds();
