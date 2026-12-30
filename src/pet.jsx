@@ -458,14 +458,14 @@ function Pet() {
 
   const shown = open ? touch?.text : bubble; // with the card open, only reactions show
 
-  // The drawings face left, so flip when walking right.
-  const facing = walk ? (walk.dir > 0 ? -1 : 1) : 1;
   // On a wall the dog turns 90°, feet against the wall, head the way it's going (up when resting).
   const side = carried ? "free" : walk?.edge || edge;
   const onWall = side === "left" || side === "right";
-  const goingDown = walk && walk.dir > 0;
-  const orient =
-    side === "left" ? (goingDown ? "rotate(90deg) scaleX(-1)" : "rotate(90deg)") : side === "right" ? (goingDown ? "rotate(-90deg)" : "rotate(-90deg) scaleX(-1)") : `scaleX(${facing})`;
+  const forward = (walk?.dir ?? 0) > 0;
+  const rotation = side === "left" ? "90deg" : side === "right" ? "-90deg" : "0deg";
+  // The drawings face left. The right wall reverses which way is head-up.
+  const mirror = side === "right" ? !forward : forward;
+  const facing = mirror ? -1 : 1;
   const DOG_W = settings.dogSize ?? 140; // Settings ▸ The dog ▸ Size
   const DOG_H = stageHeight(DOG_W);
 
@@ -667,7 +667,7 @@ function Pet() {
       >
         {/* the box swaps width and height on a wall, so the window fits the turned dog */}
         <div className="orient" style={{ width: onWall ? DOG_H : DOG_W, height: onWall ? DOG_W : DOG_H }}>
-        <div className="flip" style={{ width: DOG_W, height: DOG_H, transform: `translate(-50%, -50%) ${orient}`, "--facing": facing }}>
+        <div className="flip" style={{ width: DOG_W, height: DOG_H, rotate: rotation }}>
           <div className="poses" style={{ width: DOG_W, height: DOG_H }}>
             {fadingPose && (
               <div className="posefade out" key={`out-${fadingPose}`} aria-hidden="true">
