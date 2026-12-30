@@ -509,8 +509,10 @@ function Pet({ initialDraft }) {
 
   useEffect(() => {
     if (!open) return;
-    const closeOnBlur = () => {
-      if (!pickingFile.current && !pendingAttachments.current && !drag.current?.moved) close({ resume: true });
+    const closeOnBlur = ({ opening = false } = {}) => {
+      if (!pickingFile.current && !pendingAttachments.current && !drag.current?.moved) {
+        close({ resume: true, animate: !opening });
+      }
     };
     if (api.isElectron) return api.onPanelBlur(closeOnBlur);
     window.addEventListener("blur", closeOnBlur);

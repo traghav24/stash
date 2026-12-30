@@ -200,6 +200,12 @@ ipcMain.on("pet:panelFit", (e, width, height, capture) => {
 ipcMain.on("pet:panelReady", (e, id) => {
   if (e.sender !== petWin?.webContents || id !== panelLayout?.id || !panelWin || !petWin.isVisible()) return;
   if (panelLayout.ready) return;
+  if (panelLayout.capture && !petWin.isFocused() && !panelWin.isFocused()) {
+    // Focus moved elsewhere while the capture panel was opening.
+    hidePetPanel();
+    petWin.webContents.send("pet:panelBlur", { opening: true });
+    return;
+  }
   panelLayout.ready = true;
   panelWin.setIgnoreMouseEvents(false);
   panelWin.setFocusable(panelLayout.capture);
@@ -952,7 +958,7 @@ ipcMain.on("pet:setOpen", (_e, open, resume) => {
     hideHoverQuote();
     resumeAfterCard = false;
     pauseWalk();
-    if (panelLayout?.capture && panelWin?.isVisible()) panelWin.focus();
+    if (panelLayout?.capture && panelLayout.ready && panelWin?.isVisible()) panelWin.focus();
   } else if (resume && restartWalk) resumeAfterCard = true;
   else stopWalk();
 });
