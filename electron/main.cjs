@@ -116,7 +116,7 @@ function createPet() {
       panelLayout = null;
     });
     win.on("blur", () => setImmediate(() => {
-      if (panelWin !== win || !petIsOpen || !win.isVisible() || win.isFocused()) return;
+      if (panelWin !== win || !petIsOpen || !panelLayout?.ready || !win.isVisible() || win.isFocused()) return;
       if (petWin.isFocused() && cursorOnDog(screen.getCursorScreenPoint(), petBoundsForLayout())) return;
       petWin.webContents.send("pet:panelBlur");
     }));
@@ -177,21 +177,32 @@ ipcMain.on("pet:panelHide", (e) => {
 ipcMain.on("pet:panelFit", (e, width, height, capture) => {
   if (e.sender !== petWin?.webContents || !panelWin || !petWin.isVisible()) return;
   if (![width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+  capture = !!capture;
   const next = panelPlacement(width, height);
-  if (panelLayout?.capture !== !!capture && panelWin.isVisible()) panelWin.hide();
-  if (!panelLayout || panelLayout.capture !== !!capture || !sameBounds(panelLayout.bounds, next.bounds)) {
-    panelLayout = { id: ++nextPanelId, capture: !!capture, ...next };
+  if (panelLayout?.capture !== capture && panelWin.isVisible()) panelWin.hide();
+  if (!panelLayout || panelLayout.capture !== capture || !sameBounds(panelLayout.bounds, next.bounds)) {
+    const ready = panelLayout?.capture === capture && panelLayout.ready;
+    panelLayout = { id: ++nextPanelId, capture, ready, ...next };
   }
   if (!sameBounds(panelWin.getBounds(), next.bounds)) panelWin.setBounds(next.bounds);
+  // A hidden native surface can defer its viewport update. Show it transparent and
+  // noninteractive until the renderer has fit the card or bubble into that viewport.
+  if (!panelWin.isVisible()) {
+    panelLayout.ready = false;
+    panelWin.setFocusable(false);
+    panelWin.setIgnoreMouseEvents(true);
+    panelWin.showInactive();
+    pinToAllDesktops(panelWin);
+  }
   petWin.webContents.send("pet:panelLayout", { ...panelLayout, maxWidth: next.maxWidth, maxHeight: next.maxHeight });
 });
 
 ipcMain.on("pet:panelReady", (e, id) => {
   if (e.sender !== petWin?.webContents || id !== panelLayout?.id || !panelWin || !petWin.isVisible()) return;
-  if (panelWin.isVisible()) return;
+  if (panelLayout.ready) return;
+  panelLayout.ready = true;
+  panelWin.setIgnoreMouseEvents(false);
   panelWin.setFocusable(panelLayout.capture);
-  panelWin.showInactive();
-  pinToAllDesktops(panelWin);
   if (panelLayout.capture) panelWin.focus();
 });
 
@@ -855,7 +866,7 @@ setInterval(() => {
   if (onDog) pauseWalk();
   // once you're hovering, moving up onto the bubble itself (a pin you might click) keeps
   // it open; the rest of the window doesn't, so moving away closes it straight away
-  const r = panelWin?.isVisible() && panelWin.getBounds();
+  const r = panelLayout?.ready && panelWin?.isVisible() && panelWin.getBounds();
   const onBubble = !!r && p.x >= r.x - 6 && p.x <= r.x + r.width + 6 && p.y >= r.y - 24 && p.y <= r.y + r.height + 24;
   const q = quoteWin?.isVisible() && quoteWin.getBounds();
   const onQuote = !!q && p.x >= q.x - 6 && p.x <= q.x + q.width + 6 && p.y >= q.y - 24 && p.y <= q.y + q.height + 24;

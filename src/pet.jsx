@@ -242,8 +242,8 @@ function usePetPanel(show, textarea) {
       });
     };
     const reveal = () => {
-      if (!fit || fit.bounds.width !== panel.innerWidth || fit.bounds.height !== panel.innerHeight) return;
-      if (el.offsetWidth > panel.innerWidth || el.offsetHeight > panel.innerHeight) return;
+      const { width, height } = el.getBoundingClientRect();
+      if (!fit || width > panel.innerWidth || height > panel.innerHeight) return;
       for (const part of el.querySelectorAll(".petcard:not([data-fitted]), .bubble:not([data-fitted])")) {
         part.dataset.fitted = "";
         if (part.classList.contains("petcard")) {
