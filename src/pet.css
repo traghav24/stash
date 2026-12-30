@@ -152,7 +152,11 @@
   padding: 10px;
   margin-bottom: 6px;
   box-shadow: 3px 4px 0 rgba(43, 42, 51, 0.15);
+  opacity: 0;
+  transition: opacity .14s ease-out;
 }
+.petcard[data-fitted] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .petcard { transition: none; } }
 .petcard textarea {
   display: block;
   width: 100%;
@@ -226,14 +230,7 @@
 .walking.sprinting .dog-running { animation: run .28s cubic-bezier(.45, 0, .55, 1) infinite; }
 .sprinting .dust i { animation-duration: .5s; }
 
-/* pose changes crossfade instead of snapping */
-.poses { position: relative; }
-.posefade { position: absolute; inset: 0; transform-origin: bottom center; }
-.posefade.in { animation: poseIn .28s ease-out both; }
-.posefade.out { animation: poseOut .28s ease-in both; pointer-events: none; }
-@keyframes poseIn { from { opacity: 0; transform: scale(.97, .96) } to { opacity: 1; transform: none } }
-@keyframes poseOut { from { opacity: 1 } to { opacity: 0; transform: scale(1.01) } }
-@media (prefers-reduced-motion: reduce) { .posefade.in, .posefade.out { animation-duration: .01s; } }
+.pose-motion { transform-origin: bottom center; }
 
 /* quotes and pins arrive with a quick fade, not the springy grow */
 .bubble.quote { animation: quoteIn .14s ease-out; }

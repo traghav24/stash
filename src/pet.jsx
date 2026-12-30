@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { api, mediaUrl } from "./api.js";
 import Dog, { stageHeight } from "./Dog.jsx";
@@ -107,6 +108,75 @@ function HoverQuote() {
   return <div className="hover-quote-window" ref={host}>{entry && <QuoteBubble key={entry.id} quote={entry.quote} />}</div>;
 }
 
+const RESTING_POSES = new Set(["sleepy", "half-asleep", "peek-sleepy"]);
+
+function usePetPose(pose, moving) {
+  const layer = useRef(null);
+  const shown = useRef(pose);
+  const [drawing, setDrawing] = useState(pose);
+
+  useLayoutEffect(() => {
+    const el = layer.current;
+    const from = shown.current;
+    if (reducedMotion() || moving) {
+      el.style.transform = "";
+      shown.current = pose;
+      setDrawing(pose);
+      return;
+    }
+    if (from === pose && !el.style.transform) return;
+
+    const waking = from === "sleepy" && !RESTING_POSES.has(pose);
+    const dozing = pose === "sleepy" && !RESTING_POSES.has(from);
+    const steps = from === pose ? [] : waking || dozing ? ["half-asleep", pose] : [pose];
+    let current = true;
+    let motion;
+    const play = (start, end, duration, easing) => {
+      const next = el.animate([{ transform: start }, { transform: end }], { duration, easing, fill: "forwards" });
+      motion?.cancel();
+      motion = next;
+      return next.finished;
+    };
+
+    async function settle() {
+      for (const next of steps) {
+        const sittingUp = shown.current === "half-asleep" && next === "thinking";
+        const lyingDown = shown.current === "thinking" && next === "half-asleep";
+        const tuck = "scale(.98, .94)";
+        const startTuck = sittingUp ? "scale(.88, .97)" : lyingDown ? "scale(1, .65)" : tuck;
+        const endTuck = sittingUp ? "scale(1, .65)" : lyingDown ? "scale(.88, .97)" : tuck;
+        await play(getComputedStyle(el).transform, startTuck, lyingDown ? 125 : 65, "ease-in");
+        if (!current) return;
+
+        // Swap the one drawing at the bend in the motion, keeping its feet planted.
+        flushSync(() => {
+          shown.current = next;
+          setDrawing(next);
+        });
+        if (!current) return;
+        await play(endTuck, "none", sittingUp ? 155 : 105, "ease-out");
+        if (!current) return;
+      }
+      if (!steps.length) await play(getComputedStyle(el).transform, "none", 95, "ease-out");
+      if (!current) return;
+      el.style.transform = "";
+      motion?.cancel();
+      motion = null;
+    }
+
+    settle().catch((error) => { if (current) console.error("Dog pose animation:", error); });
+    return () => {
+      current = false;
+      if (motion) {
+        el.style.transform = getComputedStyle(el).transform;
+        motion.cancel();
+      }
+    };
+  }, [pose, moving]);
+
+  return [layer, drawing];
+}
+
 
 function Pet() {
   const { items, settings } = useStash();
@@ -139,6 +209,7 @@ function Pet() {
   const drag = useRef(null);
   const [lastPlaced, setLastPlaced] = useState(0);
   const ta = useRef(null);
+  const cardExit = useRef(null);
   const picker = useRef(null);
   const pickingFile = useRef(false);
   const pendingAttachments = useRef(0);
@@ -294,20 +365,47 @@ function Pet() {
   );
 
   const openCard = () => {
+    if (cardExit.current) {
+      const card = ta.current?.closest(".petcard");
+      const opacity = card && getComputedStyle(card).opacity;
+      cardExit.current.cancel();
+      cardExit.current = null;
+      if (card) {
+        card.inert = false;
+        card.animate([{ opacity }, { opacity: 1 }], { duration: 100, easing: "ease-out" });
+      }
+    }
     setOpen(true);
     api.petSetOpen(true);
     ta.current?.focus();
   };
-  const close = useCallback((resume = false) => {
-    setOpen(false);
-    setAtts([]);
-    api.petSetOpen(false, resume);
+  const close = useCallback(({ resume = false, animate = true, onClosed } = {}) => {
+    if (cardExit.current) {
+      if (animate) return;
+      cardExit.current.cancel();
+      cardExit.current = null;
+    }
+    const finish = () => {
+      cardExit.current = null;
+      setOpen(false);
+      setAtts([]);
+      api.petSetOpen(false, resume);
+      onClosed?.();
+    };
+    const card = ta.current?.closest(".petcard");
+    if (!animate || reducedMotion() || !card?.hasAttribute("data-fitted")) return finish();
+    card.inert = true;
+    cardExit.current = card.animate([{ opacity: getComputedStyle(card).opacity }, { opacity: 0 }], {
+      duration: 110, easing: "ease-in", fill: "forwards",
+    });
+    cardExit.current.onfinish = finish;
   }, []);
+  useEffect(() => () => cardExit.current?.cancel(), []);
 
   useEffect(() => {
     if (!open || text.trim() || atts.length) return;
     const closeEmptyCard = () => {
-      if (!pickingFile.current && !pendingAttachments.current && !drag.current?.moved) close(true);
+      if (!pickingFile.current && !pendingAttachments.current && !drag.current?.moved) close({ resume: true });
     };
     window.addEventListener("blur", closeEmptyCard);
     return () => window.removeEventListener("blur", closeEmptyCard);
@@ -317,13 +415,14 @@ function Pet() {
   // anything you typed (always). Saving has its own reaction, so it doesn't use this.
   const dismiss = () => {
     const hadDraft = !!text.trim();
-    close();
-    if (!hadDraft && Math.random() > 0.7) return;
-    setFidget("hop");
-    later(() => setFidget(null), 600);
-    clearTimeout(touchTimer.current);
-    setTouch({ text: byeLine({ draft: hadDraft, asleep: dogPhaseNow().asleep }) });
-    touchTimer.current = setTimeout(() => setTouch(null), 2400);
+    close({ onClosed: () => {
+      if (!hadDraft && Math.random() > 0.7) return;
+      setFidget("hop");
+      later(() => setFidget(null), 600);
+      clearTimeout(touchTimer.current);
+      setTouch({ text: byeLine({ draft: hadDraft, asleep: dogPhaseNow().asleep }) });
+      touchTimer.current = setTimeout(() => setTouch(null), 2400);
+    } });
   };
 
   const attach = async (files) => {
@@ -346,7 +445,7 @@ function Pet() {
     else return dismiss(); // Enter on an empty card just closes it
     const n = Math.max(1, atts.length);
     setText("");
-    close();
+    close({ animate: false });
     savedNod(n);
   };
 
@@ -385,36 +484,7 @@ function Pet() {
 
   const idle = !open && !hover && !over && !carried && !walk && !mood && !say;
 
-  // What's actually drawn lags `pose` a touch: changes crossfade, and the dog wakes up
-  // (or dozes off) through an in-between face instead of snapping from asleep to excited.
-  const [shownPose, setShownPose] = useState(pose);
-  const [fadingPose, setFadingPose] = useState(null);
-  const shownRef = useRef(pose);
-  const stepTimer = useRef(null);
-  const fadeTimer = useRef(null);
-  useEffect(() => {
-    clearTimeout(stepTimer.current);
-    const swap = (p) => {
-      if (p === shownRef.current) return;
-      setFadingPose(shownRef.current);
-      shownRef.current = p;
-      setShownPose(p);
-      clearTimeout(fadeTimer.current);
-      fadeTimer.current = setTimeout(() => setFadingPose(null), 300);
-    };
-    const from = shownRef.current;
-    if (pose === from) return;
-    const SLEEPING = ["sleepy", "half-asleep"];
-    const moving = !!walk || carried; // already on the move: no time for a stretch
-    if (SLEEPING.includes(from) && !SLEEPING.includes(pose) && pose !== "peek-sleepy" && !moving) {
-      swap("peek-sleepy"); // blink awake first
-      stepTimer.current = setTimeout(() => swap(pose), 520);
-    } else if (pose === "sleepy" && !SLEEPING.includes(from) && from !== "peek-sleepy" && !moving) {
-      swap("half-asleep"); // get drowsy first
-      stepTimer.current = setTimeout(() => swap(pose), 900);
-    } else swap(pose);
-  }, [pose]);
-  useEffect(() => () => (clearTimeout(stepTimer.current), clearTimeout(fadeTimer.current)), []);
+  const [poseLayer, shownPose] = usePetPose(pose, !!walk || carried);
 
   // Freeze whatever shape the dog has when your cursor arrives, until it leaves.
   useEffect(() => {
@@ -804,27 +874,20 @@ function Pet() {
           const now = Date.now();
           if (now - lastClick.current < 300) {
             lastClick.current = 0;
-            close();
+            close({ animate: false });
             api.openMain();
             return;
           }
           lastClick.current = now;
-          if (open) dismiss();
+          if (open && !cardExit.current) dismiss();
           else openCard();
         }}
       >
         {/* the box swaps width and height on a wall, so the window fits the turned dog */}
         <div className="orient" style={{ width: onWall ? DOG_H : DOG_W, height: onWall ? DOG_W : DOG_H }}>
         <div className="flip" style={{ width: DOG_W, height: DOG_H, rotate: rotation }}>
-          <div className="poses" style={{ width: DOG_W, height: DOG_H }}>
-            {fadingPose && (
-              <div className="posefade out" key={`out-${fadingPose}`} aria-hidden="true">
-                <Dog pose={fadingPose} size={DOG_W} />
-              </div>
-            )}
-            <div className="posefade in" key={shownPose}>
-              <Dog pose={shownPose} size={DOG_W} />
-            </div>
+          <div className="pose-motion" ref={poseLayer}>
+            <Dog pose={shownPose} size={DOG_W} />
           </div>
           {walk && (
             // little dust puffs kicked up behind the running dog
