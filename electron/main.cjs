@@ -532,8 +532,9 @@ function planRoute(b, area) {
 }
 
 function wander() {
-  if (!petWin || walkTimer || petIsOpen || hiddenForVideo) return;
+  if (!petWin || petWin.isDestroyed() || walkTimer || petIsOpen || hiddenForVideo || petHover) return;
   const b = petWin.getBounds();
+  if (cursorOnDog(screen.getCursorScreenPoint(), b)) return;
   const area = screen.getDisplayMatching(b).workArea;
   const edge = edgeAt(b, area);
   if (edge === "free" && Date.now() - lastCarried < STAY_PUT_MS) return; // you put it there; leave it a while
@@ -611,17 +612,21 @@ ipcMain.on("pet:dropped", () => {
 let petHover = false;
 let petBubble = null; // where the speech bubble is inside the dog's window, if showing
 ipcMain.on("pet:bubble", (_e, r) => (petBubble = r));
-const DOG_ZONE = { w: 156, h: 124 }; // the dog's stage sits in the window's bottom-right corner
-const WALL_ZONE = { w: 124, h: 160 }; // turned sideways on a wall
-setInterval(() => {
-  if (!petWin || petWin.isDestroyed()) return;
-  const p = screen.getCursorScreenPoint();
-  const b = petWin.getBounds();
+function cursorOnDog(p, b) {
   const size = store.getSettings().dogSize ?? 140; // the zone grows and shrinks with the dog
   const flat = { w: Math.round(size + 16), h: Math.round(size * 0.77 + 16) };
   const z = petEdge === "left" || petEdge === "right" ? { w: flat.h, h: flat.w + 4 } : flat;
   const zx = petEdge === "left" ? b.x : b.x + b.width - z.w; // on the left wall the dog sits at the window's left
-  const onDog = p.x >= zx && p.x <= zx + z.w && p.y >= b.y + b.height - z.h && p.y <= b.y + b.height;
+  return p.x >= zx && p.x <= zx + z.w && p.y >= b.y + b.height - z.h && p.y <= b.y + b.height;
+}
+
+setInterval(() => {
+  if (!petWin || petWin.isDestroyed()) return;
+  const p = screen.getCursorScreenPoint();
+  const b = petWin.getBounds();
+  const onDog = cursorOnDog(p, b);
+  // Let the renderer settle out of its walking state before it handles the hover.
+  if (onDog) stopWalk();
   // once you're hovering, moving up onto the bubble itself (a pin you might click) keeps
   // it open; the rest of the window doesn't, so moving away closes it straight away
   const r = petBubble;
